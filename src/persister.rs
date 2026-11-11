@@ -55,7 +55,6 @@ impl WalletSigners {
                 internal: KeyMap::default(),
             });
         }
-
         let (_, external_keymap) = wallet_opts
             .ext_descriptor
             .clone()
