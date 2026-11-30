@@ -5,7 +5,6 @@ use crate::handlers::dns::dns_payment_instructions::{
     parse_dns_instructions, process_instructions, resolve_dns_recipient,
 };
 use crate::handlers::{AppContext, AsyncAppCommand, Init, OfflineOperations};
-use crate::utils::types::{PsbtResult, StatusResult};
 use crate::utils::{
     check_standard_weight, max_signed_weight, parse_dns_recipient, parse_fee_rate,
     parse_op_return_base64, parse_op_return_string, parse_outpoint, parse_recipient,
@@ -13,6 +12,7 @@ use crate::utils::{
 use bdk_wallet::KeychainKind;
 use bdk_wallet::bitcoin::{Amount, FeeRate, OutPoint, ScriptBuf, Sequence, script::PushBytesBuf};
 use clap::Parser;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 /// Resolves BIP-353 DNS payment instructions for a human-readable name.
@@ -26,15 +26,11 @@ pub struct ResolveDnsRecipientCommand {
 }
 
 impl AsyncAppCommand<AppContext<Init>> for ResolveDnsRecipientCommand {
-    type Output = StatusResult;
-
-    async fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let resolved = resolve_dns_recipient(&self.hrn, ctx.network, &self.resolver)
             .await
             .map_err(|e| Error::Generic(format!("{:?}", e)))?;
-        Ok(StatusResult {
-            message: resolved.display()?,
-        })
+        Ok(json!({ "message": resolved.display()? }))
     }
 }
 
@@ -82,12 +78,7 @@ pub struct CreateDnsTxCommand {
 }
 
 impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
-    type Output = PsbtResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OfflineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let network = ctx.network;
         let mut recipients: Vec<(ScriptBuf, u64)> = self.recipients.clone();
 
@@ -159,6 +150,6 @@ impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
 
         let psbt = tx_builder.finish()?;
         check_standard_weight(max_signed_weight(ctx.state.wallet, &psbt)?)?;
-        Ok(PsbtResult::new(&psbt, Some(false)))
+        Ok(json!({ "psbt": psbt.to_string(), "is_finalized": false }))
     }
 }

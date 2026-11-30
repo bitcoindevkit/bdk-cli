@@ -19,19 +19,3 @@ pub trait FormatOutput: Serialize {
 }
 
 impl<T: Serialize> FormatOutput for T {}
-
-/// A generic wrapper for commands that return a list of items.
-#[derive(Serialize)]
-pub struct ListResult<T> {
-    pub count: usize,
-    pub items: Vec<T>,
-}
-
-impl<T> ListResult<T> {
-    pub fn new(items: Vec<T>) -> Self {
-        Self {
-            count: items.len(),
-            items,
-        }
-    }
-}

@@ -10,7 +10,7 @@ Before writing code, it helps to understand the three major components of a bdk-
 
 __Clap Parser:__ Defines the CLI arguments the user types. 
 
-__The AppCommand Trait__: The trait every command must implement to define its execution logic and return a formatted output. It has the `execute` method and a type `FormatOutput` for formatting the command's response. If the command involves I/O, there is an AsyncAppCommand to use.
+__The AppCommand Trait__: The trait every command must implement to define its execution logic. Its `execute` method returns the command's output as a `serde_json::Value`. If the command involves I/O, there is an AsyncAppCommand to use.
 
 __The Typestate (AppContext<T>):__ Defines the environment your command runs in. Every command is a struct that implements the AppCommand's trait execute method against a typestate context. There are three context (src/handlers/mod):
 
@@ -52,22 +52,11 @@ pub struct WalletDetailsCommand {
 
 ```
 
-##### Step 2: Define the Output Type
+##### Step 2: Decide where the output is built
 
-Every command must return a structured result that can be serialized into standard JSON. Define a struct that implements serde::Serialize ( placed in `src/utils/types.rs`).
-
-```Rust
-use serde::Serialize;
-use bdk_wallet::bitcoin::Network;
-
-#[derive(Debug, Serialize)]
-pub struct WalletDetailsResult {
-    pub network: Network,
-    pub fingerprint: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub external_descriptor: Option<String>,
-}
-```
+Every command prints JSON, and that JSON is built in exactly one place: the command's own `execute` method. To find what a command prints, read its `execute`.
+- Helpers in `src/utils/` return domain values (bdk/bitcoin types, `String`s, small structs such as `KeychainDescriptors`) so they can be reused. They never build JSON.
+- `execute` turns those values into the output with `serde_json::json!`. 
 
 ##### Step 3: Implement the AppCommand Trait
 
@@ -78,31 +67,27 @@ Because our command needs to read wallet data, we will use the OfflineOperations
 ```Rust
 use crate::handlers::{AppCommand, AppContext, OfflineOperations};
 use crate::error::BDKCliError as Error;
+use serde_json::{Value, json};
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for WalletDetailsCommand {
-    // 1. Declare the output type we defined in Step 2
-    type Output = WalletDetailsResult;
-
-    // 2. Implement the execute function
-    fn execute(&self, context: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    
+    // Implement the execute function
+    fn execute(&self, context: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         // Access the loaded wallet via the context state
         let wallet = &context.state.wallet;
         
-        let network = wallet.network();
-        let fingerprint = wallet.fingerprint().to_string();
-        
-        let external_descriptor = if self.show_descriptors {
-            Some(wallet.public_descriptor(bdk_wallet::KeychainKind::External).to_string())
-        } else {
-            None
-        };
+       let mut output = json!({
+            "network": wallet.network(),
+            "fingerprint": wallet.fingerprint().to_string(),
+        });
 
-        // Return the structured Result
-        Ok(WalletDetailsResult {
-            network,
-            fingerprint,
-            external_descriptor,
-        })
+        // Only include the descriptor when it was asked for
+        if self.show_descriptors {
+            output["external_descriptor"] =
+                json!(wallet.public_descriptor(bdk_wallet::KeychainKind::External).to_string());
+        }
+
+        Ok(output)
     }
 }
 ```

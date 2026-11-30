@@ -25,26 +25,33 @@ use bdk_wallet::{
     bip39::{Language, Mnemonic},
     bitcoin::{
         NetworkKind,
-        bip32::{DerivationPath, Xpriv, Xpub},
+        bip32::{DerivationPath, Fingerprint, Xpriv, Xpub},
         secp256k1::Secp256k1,
     },
     keys::{GeneratedKey, bip39::WordCount},
     miniscript::{
         Descriptor, Miniscript, Segwitv0, Terminal,
-        descriptor::{DescriptorXKey, Wildcard},
+        descriptor::{DescriptorXKey, KeyMap, Wildcard},
     },
     template::DescriptorTemplate,
 };
 
 use crate::error::BDKCliError as Error;
-use crate::utils::types::DescriptorResult;
-use crate::utils::types::KeychainPair;
+
+/// External and internal descriptors generated from a single key.
+pub struct KeychainDescriptors {
+    pub external: Descriptor<DescriptorPublicKey>,
+    pub internal: Descriptor<DescriptorPublicKey>,
+    /// Secret keys for both descriptors; empty when generated from an xpub.
+    pub keymap: KeyMap,
+    pub fingerprint: Fingerprint,
+}
 
 pub fn generate_descriptors(
     desc_type: &str,
     key: &str,
     network: NetworkKind,
-) -> Result<DescriptorResult, Error> {
+) -> Result<KeychainDescriptors, Error> {
     let is_private = key.starts_with("xprv") || key.starts_with("tprv");
 
     if is_private {
@@ -71,7 +78,7 @@ fn generate_private_descriptors(
     desc_type: &str,
     key: &str,
     network: NetworkKind,
-) -> Result<DescriptorResult, Error> {
+) -> Result<KeychainDescriptors, Error> {
     use bdk_wallet::template::{Bip44, Bip49, Bip84, Bip86};
 
     let secp = Secp256k1::new();
@@ -102,25 +109,14 @@ fn generate_private_descriptors(
         }
     };
 
-    let external_priv = external_desc.to_string_with_secret(&external_keymap);
-    let external_pub = external_desc.to_string();
-    let internal_priv = internal_desc.to_string_with_secret(&internal_keymap);
-    let internal_pub = internal_desc.to_string();
+    let mut keymap = external_keymap;
+    keymap.extend(internal_keymap);
 
-    Ok(DescriptorResult {
-        descriptor: None,
-        multipath_descriptor: None,
-        public_descriptors: Some(KeychainPair {
-            external: external_pub,
-            internal: internal_pub,
-        }),
-        private_descriptors: Some(KeychainPair {
-            external: external_priv,
-            internal: internal_priv,
-        }),
-        mnemonic: None,
-        fingerprint: Some(fingerprint.to_string()),
-        r: None,
+    Ok(KeychainDescriptors {
+        external: external_desc,
+        internal: internal_desc,
+        keymap,
+        fingerprint,
     })
 }
 
@@ -129,11 +125,11 @@ pub fn generate_public_descriptors(
     desc_type: &str,
     key: &str,
     derivation_path: &DerivationPath,
-) -> Result<DescriptorResult, Error> {
+) -> Result<KeychainDescriptors, Error> {
     let xpub: Xpub = key.parse()?;
     let fingerprint = xpub.fingerprint();
 
-    let build_descriptor = |branch: &str| -> Result<String, Error> {
+    let build_descriptor = |branch: &str| -> Result<Descriptor<DescriptorPublicKey>, Error> {
         let branch_path = DerivationPath::from_str(branch)?;
         let desc_xpub = DescriptorXKey {
             origin: Some((fingerprint, derivation_path.clone())),
@@ -142,23 +138,14 @@ pub fn generate_public_descriptors(
             wildcard: Wildcard::Unhardened,
         };
         let desc_pub = DescriptorPublicKey::XPub(desc_xpub);
-        let descriptor = build_public_descriptor(desc_type, desc_pub)?;
-        Ok(descriptor.to_string())
+        build_public_descriptor(desc_type, desc_pub)
     };
 
-    let external_pub = build_descriptor("0")?;
-    let internal_pub = build_descriptor("1")?;
-    Ok(DescriptorResult {
-        descriptor: None,
-        multipath_descriptor: None,
-        public_descriptors: Some(KeychainPair {
-            external: external_pub,
-            internal: internal_pub,
-        }),
-        private_descriptors: None,
-        mnemonic: None,
-        fingerprint: Some(fingerprint.to_string()),
-        r: None,
+    Ok(KeychainDescriptors {
+        external: build_descriptor("0")?,
+        internal: build_descriptor("1")?,
+        keymap: KeyMap::new(),
+        fingerprint,
     })
 }
 
@@ -188,16 +175,15 @@ pub fn build_public_descriptor(
 pub fn generate_descriptor_with_mnemonic(
     network: NetworkKind,
     desc_type: &str,
-) -> Result<DescriptorResult, Error> {
+) -> Result<(Mnemonic, KeychainDescriptors), Error> {
     let mnemonic: GeneratedKey<Mnemonic, Segwitv0> =
         Mnemonic::generate((WordCount::Words12, Language::English)).map_err(Error::BIP39Error)?;
 
     let seed = mnemonic.to_seed("");
     let xprv = Xpriv::new_master(network, &seed)?;
 
-    let mut result = generate_descriptors(desc_type, &xprv.to_string(), network)?;
-    result.mnemonic = Some(mnemonic.to_string());
-    Ok(result)
+    let descriptors = generate_descriptors(desc_type, &xprv.to_string(), network)?;
+    Ok((mnemonic.into_key(), descriptors))
 }
 
 /// Generate descriptors from existing mnemonic
@@ -205,14 +191,12 @@ pub fn generate_descriptor_from_mnemonic(
     mnemonic_str: &str,
     network: NetworkKind,
     desc_type: &str,
-) -> Result<DescriptorResult, Error> {
+) -> Result<KeychainDescriptors, Error> {
     let mnemonic = Mnemonic::parse_in(Language::English, mnemonic_str)?;
     let seed = mnemonic.to_seed("");
     let xprv = Xpriv::new_master(network, &seed)?;
 
-    let mut result = generate_descriptors(desc_type, &xprv.to_string(), network)?;
-    result.mnemonic = Some(mnemonic_str.to_string());
-    Ok(result)
+    generate_descriptors(desc_type, &xprv.to_string(), network)
 }
 
 /// Returns the number of derivation paths in `descriptor`.
