@@ -18,32 +18,6 @@ pub struct ResolvedPaymentInfo {
     pub notes: String,
 }
 
-impl ResolvedPaymentInfo {
-    pub fn display(&self) -> Result<String, Error> {
-        let methods: Vec<String> = self
-            .payment_methods
-            .iter()
-            .map(|pm| match pm {
-                PaymentMethod::LightningBolt11(bolt11) => {
-                    format!("Bolt 11 invoice ({})", bolt11)
-                }
-                PaymentMethod::LightningBolt12(offer) => format!("Bolt 12 invoice ({})", offer),
-                PaymentMethod::OnChain(address) => format!("On chain ({})", address),
-                PaymentMethod::Cashu(csh) => format!("Cashu payment ({})", csh),
-            })
-            .collect();
-
-        Ok(serde_json::to_string_pretty(&serde_json::json!({
-                "hrn": self.hrn,
-                "payment_methods": methods,
-                "description": self.description,
-                "min_amount": self.min_amount,
-                "max_amount": self.max_amount,
-                "notes": self.notes
-        }))?)
-    }
-}
-
 pub(crate) async fn parse_dns_instructions(
     hrn: &str,
     network: Network,

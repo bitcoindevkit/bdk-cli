@@ -813,17 +813,22 @@ mod tests {
             .get_inactive_recv_session_ids()
             .expect("inactive receiver ids should load");
 
-        let table =
+        let rows =
             crate::handlers::payjoin::PayjoinManager::history(Some(datadir.clone()), wallet_name)
-                .expect("history should render");
+                .expect("history should load");
+        // Send and receive sessions are numbered separately, so match on role and id.
+        let completed_at = |role: &str, id: String| {
+            rows.iter()
+                .find(|row| row.role == role && row.id == id)
+                .unwrap_or_else(|| panic!("{role} session {id} should be listed"))
+                .completed_at
+                .clone()
+        };
 
-        assert!(table.contains("Sender"));
-        assert!(table.contains("Receiver"));
-        assert!(table.contains(&active_send_ids[0].to_string()));
-        assert!(table.contains(&active_recv_ids[0].to_string()));
-        assert!(table.contains(&inactive_send_ids[0].0.to_string()));
-        assert!(table.contains(&inactive_recv_ids[0].0.to_string()));
-        assert!(table.contains("\"completed_at\": null"));
+        assert!(completed_at("Sender", active_send_ids[0].to_string()).is_none());
+        assert!(completed_at("Receiver", active_recv_ids[0].to_string()).is_none());
+        assert!(completed_at("Sender", inactive_send_ids[0].0.to_string()).is_some());
+        assert!(completed_at("Receiver", inactive_recv_ids[0].0.to_string()).is_some());
 
         drop(active_sender);
         drop(active_receiver);

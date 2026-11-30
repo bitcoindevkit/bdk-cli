@@ -11,6 +11,7 @@ use crate::utils::{
 };
 use bdk_wallet::KeychainKind;
 use bdk_wallet::bitcoin::{Amount, FeeRate, OutPoint, ScriptBuf, Sequence, script::PushBytesBuf};
+use bitcoin_payment_instructions::PaymentMethod;
 use clap::Parser;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -30,7 +31,32 @@ impl AsyncAppCommand<AppContext<Init>> for ResolveDnsRecipientCommand {
         let resolved = resolve_dns_recipient(&self.hrn, ctx.network, &self.resolver)
             .await
             .map_err(|e| Error::Generic(format!("{:?}", e)))?;
-        Ok(json!({ "message": resolved.display()? }))
+        let payment_methods: Vec<String> = resolved
+            .payment_methods
+            .iter()
+            .map(|method| match method {
+                PaymentMethod::LightningBolt11(bolt11) => format!("Bolt 11 invoice ({bolt11})"),
+                PaymentMethod::LightningBolt12(offer) => format!("Bolt 12 invoice ({offer})"),
+                PaymentMethod::OnChain(address) => format!("On chain ({address})"),
+                PaymentMethod::Cashu(cashu) => format!("Cashu payment ({cashu})"),
+            })
+            .collect();
+
+        let mut output = json!({
+            "hrn": resolved.hrn,
+            "payment_methods": payment_methods,
+            "notes": resolved.notes,
+        });
+        if let Some(description) = resolved.description {
+            output["description"] = json!(description);
+        }
+        if let Some(min_amount) = resolved.min_amount {
+            output["min_amount"] = json!(min_amount.to_sat());
+        }
+        if let Some(max_amount) = resolved.max_amount {
+            output["max_amount"] = json!(max_amount.to_sat());
+        }
+        Ok(output)
     }
 }
 

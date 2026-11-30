@@ -20,8 +20,6 @@ use payjoin::send::v2::{
     replay_event_log as replay_sender_event_log,
 };
 use payjoin::{HpkePublicKey, ImplementationError, UriExt};
-use serde::Serialize;
-use serde_json::{json, to_string_pretty};
 use std::{path::PathBuf, sync::Arc};
 
 use crate::handlers::payjoin::db::{ReceiverPersister, SenderPersister, open_payjoin_db};
@@ -92,17 +90,28 @@ impl StatusText for ReceiveSession {
     }
 }
 
-#[derive(Serialize)]
-struct SessionHistory<'a> {
-    sessions: Vec<&'a SessionHistoryRow>,
+/// One payjoin session as listed by [`PayjoinManager::history`].
+pub(crate) struct SessionHistoryRow {
+    pub id: String,
+    pub role: &'static str,
+    pub status: String,
+    /// When the session completed; `None` while it is still active.
+    pub completed_at: Option<String>,
 }
 
-#[derive(Serialize)]
-struct SessionHistoryRow {
-    id: String,
-    role: &'static str,
-    status: String,
-    completed_at: Option<String>,
+/// What [`PayjoinManager::resume_payjoins`] did.
+pub(crate) enum ResumeOutcome {
+    /// `--session_id` was given but matches no active session.
+    NoSessionWithId(i64),
+    /// There were no active sessions to resume.
+    NoSessions,
+    /// Every active session was polled once.
+    Resumed {
+        total: usize,
+        completed: usize,
+        timed_out: usize,
+        failed: usize,
+    },
 }
 
 impl<'a> PayjoinManager<'a> {
@@ -128,7 +137,7 @@ impl<'a> PayjoinManager<'a> {
         max_fee_rate: Option<u64>,
         ohttp_relays: Vec<String>,
         blockchain_client: &BlockchainClient,
-    ) -> Result<String, Error> {
+    ) -> Result<(), Error> {
         let address = self
             .wallet
             .next_unused_address(bdk_wallet::KeychainKind::External);
@@ -172,7 +181,7 @@ impl<'a> PayjoinManager<'a> {
         )
         .await?;
 
-        Ok(to_string_pretty(&json!({}))?)
+        Ok(())
     }
 
     pub async fn send_payjoin(
@@ -181,7 +190,7 @@ impl<'a> PayjoinManager<'a> {
         fee_rate: FeeRate,
         ohttp_relays: Vec<String>,
         blockchain_client: &BlockchainClient,
-    ) -> Result<String, Error> {
+    ) -> Result<Txid, Error> {
         let uri = payjoin::Uri::try_from(uri)
             .map_err(|e| Error::Generic(format!("Failed parsing to Payjoin URI: {}", e)))?;
         let uri = uri.require_network(self.wallet.network()).map_err(|e| {
@@ -287,7 +296,7 @@ impl<'a> PayjoinManager<'a> {
             }
         };
 
-        Ok(to_string_pretty(&json!({ "txid": txid }))?)
+        Ok(txid)
     }
 
     async fn proceed_receiver_session(
@@ -854,7 +863,7 @@ impl<'a> PayjoinManager<'a> {
         ohttp_relays: Vec<String>,
         session_id: Option<i64>,
         blockchain_client: &BlockchainClient,
-    ) -> Result<String, Error> {
+    ) -> Result<ResumeOutcome, Error> {
         let db = self.db.clone();
         let mut recv_session_ids = db.get_recv_session_ids()?;
         let mut send_session_ids = db.get_send_session_ids()?;
@@ -864,16 +873,12 @@ impl<'a> PayjoinManager<'a> {
             send_session_ids.retain(|id| id.as_i64() == session_id);
 
             if recv_session_ids.is_empty() && send_session_ids.is_empty() {
-                return Ok(serde_json::to_string_pretty(&json!({
-                    "message": format!("No active session found for session_id {}.", session_id)
-                }))?);
+                return Ok(ResumeOutcome::NoSessionWithId(session_id));
             }
         }
 
         if recv_session_ids.is_empty() && send_session_ids.is_empty() {
-            return Ok(serde_json::to_string_pretty(&json!({
-                "message": "No sessions to resume."
-            }))?);
+            return Ok(ResumeOutcome::NoSessions);
         }
 
         let ohttp_relays: Vec<url::Url> = ohttp_relays
@@ -960,20 +965,19 @@ impl<'a> PayjoinManager<'a> {
             }
         }
 
-        Ok(serde_json::to_string_pretty(&json!({
-            "message": format!("Resumed polling for {} session(s).", total_sessions),
-            "outcome": format!(
-                "Completed: {}, timed out: {}, failed: {}.",
-                completed, timed_out, failed
-            )
-        }))?)
+        Ok(ResumeOutcome::Resumed {
+            total: total_sessions,
+            completed,
+            timed_out,
+            failed,
+        })
     }
 
     /// Show payjoin session history
     pub fn history(
         datadir: Option<std::path::PathBuf>,
         wallet_name: &str,
-    ) -> Result<String, Error> {
+    ) -> Result<Vec<SessionHistoryRow>, Error> {
         let db = open_payjoin_db(datadir, wallet_name)?;
         let mut send_rows: Vec<SessionHistoryRow> = Vec::new();
         let mut recv_rows: Vec<SessionHistoryRow> = Vec::new();
@@ -1056,8 +1060,7 @@ impl<'a> PayjoinManager<'a> {
             });
         }
 
-        let sessions: Vec<&SessionHistoryRow> = send_rows.iter().chain(recv_rows.iter()).collect();
-
-        Ok(to_string_pretty(&SessionHistory { sessions })?)
+        send_rows.extend(recv_rows);
+        Ok(send_rows)
     }
 }
