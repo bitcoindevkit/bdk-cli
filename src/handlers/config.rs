@@ -69,8 +69,7 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
 
         if config.wallets.contains_key(wallet_name.as_str()) && !self.force {
             return Err(Error::Generic(format!(
-                "Wallet '{}' already exists. Use --force to overwrite.",
-                wallet_name
+                "Wallet '{wallet_name}' already exists. Use --force to overwrite."
             )));
         };
 
@@ -78,8 +77,8 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
             && existing.network != ctx.network.to_string()
         {
             return Err(Error::Generic(format!(
-                "Wallet '{}' is configured for network '{}', and --force cannot change it to '{}'.",
-                wallet_name, existing.network, ctx.network
+                "Wallet '{wallet_name}' is configured for network '{}', and --force cannot change it to '{}'.",
+                existing.network, ctx.network
             )));
         }
 
@@ -157,11 +156,10 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
             .map_err(|error| Error::Generic(error.to_string()))?;
 
         Ok(json!({
-           "message": format!(
-                 "Wallet '{}' initialized successfully in {:?}",
-                 wallet_name,
-                 ctx.datadir.join("config.toml")
-             ),
+            "message": format!(
+                "Wallet '{wallet_name}' initialized successfully in {:?}",
+                ctx.datadir.join("config.toml")
+            ),
         }))
     }
 }
@@ -230,9 +228,9 @@ impl AppCommand<AppContext<Init>> for DeleteWalletConfigCommand {
 
         Ok(json!({
             "message": format!(
-                 "Wallet configuration '{}' deleted successfully",
-                 self.wallet_name
-             ),
+                "Wallet configuration '{}' deleted successfully",
+                self.wallet_name
+            ),
         }))
     }
 }

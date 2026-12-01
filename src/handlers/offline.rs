@@ -155,7 +155,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for TransactionsCommand {
             .map(|tx| {
                 json!({
                     "txid": tx.tx_node.txid.to_string(),
-                   "is_coinbase": tx.tx_node.is_coinbase(),
+                    "is_coinbase": tx.tx_node.is_coinbase(),
                     "wtxid": tx.tx_node.compute_wtxid().to_string(),
                     "version": tx.tx_node.version,
                     "is_rbf": tx.tx_node.is_explicitly_rbf(),

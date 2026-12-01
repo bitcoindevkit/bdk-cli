@@ -1,12 +1,12 @@
 use crate::commands::KeySubCommand;
 use crate::error::BDKCliError as Error;
 use crate::handlers::{AppCommand, AppContext, Init};
-use crate::utils::output::FormatOutput;
+use crate::utils::{derive_master_key_from_mnemonic, output::FormatOutput};
 use bdk_wallet::bip39::{Language, Mnemonic};
-use bdk_wallet::bitcoin::bip32::{DerivationPath, Fingerprint, KeySource, Xpriv};
-use bdk_wallet::bitcoin::{Network, key::Secp256k1};
+use bdk_wallet::bitcoin::bip32::{DerivationPath, KeySource, Xpriv};
+use bdk_wallet::bitcoin::key::Secp256k1;
 use bdk_wallet::keys::{
-    DerivableKey, DescriptorKey, ExtendedKey, GeneratableKey, GeneratedKey, bip39::WordCount,
+    DerivableKey, DescriptorKey, GeneratableKey, GeneratedKey, bip39::WordCount,
 };
 use bdk_wallet::miniscript::{self, Segwitv0};
 use clap::{Parser, ValueEnum};
@@ -144,20 +144,4 @@ impl AppCommand<AppContext<Init>> for RestoreKeyCommand {
             "fingerprint": fingerprint.to_string(),
         }))
     }
-}
-
-/// Derives the master key from a mnemonic and optional passphrase.
-fn derive_master_key_from_mnemonic(
-    mnemonic: &Mnemonic,
-    password: Option<String>,
-    network: Network,
-) -> Result<(Xpriv, Fingerprint), Error> {
-    let secp = Secp256k1::new();
-    let xkey: ExtendedKey = (mnemonic.clone(), password).into_extended_key()?;
-    let xprv = xkey
-        .into_xprv(network.into())
-        .ok_or_else(|| Error::Generic("Private key info not found".to_string()))?;
-    let fingerprint = xprv.fingerprint(&secp);
-
-    Ok((xprv, fingerprint))
 }

@@ -56,7 +56,7 @@ pub struct WalletDetailsCommand {
 
 Every command prints JSON, and that JSON is built in exactly one place: the command's own `execute` method. To find what a command prints, read its `execute`.
 - Helpers in `src/utils/` return domain values (bdk/bitcoin types, `String`s, small structs such as `KeychainDescriptors`) so they can be reused. They never build JSON.
-- `execute` turns those values into the output with `serde_json::json!`. 
+- `execute` turns those values into the output with `serde_json::json!`. Keys are printed in the order they are written.
 
 ##### Step 3: Implement the AppCommand Trait
 
@@ -70,13 +70,12 @@ use crate::error::BDKCliError as Error;
 use serde_json::{Value, json};
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for WalletDetailsCommand {
-    
     // Implement the execute function
     fn execute(&self, context: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         // Access the loaded wallet via the context state
         let wallet = &context.state.wallet;
         
-       let mut output = json!({
+        let mut output = json!({
             "network": wallet.network(),
             "fingerprint": wallet.fingerprint().to_string(),
         });
