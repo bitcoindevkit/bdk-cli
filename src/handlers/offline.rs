@@ -1,22 +1,17 @@
 use crate::commands::OfflineWalletSubCommand;
 use crate::error::BDKCliError as Error;
 use crate::handlers::{AppCommand, AppContext, OfflineOperations};
-use crate::utils::output::{FormatOutput, ListResult};
-use crate::utils::types::{
-    AddressResult, BalanceResult, KeychainPair, PsbtResult, RawPsbt, TransactionDetails,
-    UnspentDetails,
-};
+use crate::utils::output::FormatOutput;
 use crate::utils::{
     check_standard_weight, max_signed_weight, parse_address, parse_fee_rate,
     parse_op_return_base64, parse_op_return_string, parse_outpoint, parse_recipient,
 };
-use bdk_wallet::bitcoin::base64::Engine;
-use bdk_wallet::bitcoin::base64::prelude::BASE64_STANDARD;
-use bdk_wallet::bitcoin::script::PushBytesBuf;
+use bdk_wallet::bitcoin::base64::{Engine, prelude::BASE64_STANDARD};
 use bdk_wallet::bitcoin::{Address, Amount, FeeRate, OutPoint, Psbt, ScriptBuf, Sequence, Txid};
+use bdk_wallet::bitcoin::{consensus::encode::serialize_hex, script::PushBytesBuf};
 use bdk_wallet::{KeychainKind, SignOptions};
 use clap::Parser;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 #[cfg(feature = "silent-payments")]
 use {
@@ -33,7 +28,6 @@ use {
 #[cfg(feature = "message_signer")]
 use {
     crate::utils::parse_signature_format,
-    crate::utils::types::MessageResult,
     bdk_message_signer::{MessageProof, MessageSigner},
 };
 
@@ -100,12 +94,13 @@ impl OfflineWalletSubCommand {
 pub struct NewAddressCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for NewAddressCommand {
-    type Output = AddressResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let address_info = wallet.reveal_next_address(KeychainKind::External);
-        Ok(AddressResult::from(address_info))
+        Ok(json!({
+            "address": address_info.address.to_string(),
+            "index": address_info.index,
+        }))
     }
 }
 
@@ -113,12 +108,13 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for NewAddressCommand {
 pub struct UnusedAddressCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for UnusedAddressCommand {
-    type Output = AddressResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let address_info = wallet.next_unused_address(KeychainKind::External);
-        Ok(AddressResult::from(address_info))
+        Ok(json!({
+            "address": address_info.address.to_string(),
+            "index": address_info.index,
+        }))
     }
 }
 
@@ -126,20 +122,25 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for UnusedAddressCommand {
 pub struct UnspentCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for UnspentCommand {
-    type Output = ListResult<UnspentDetails>;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let outputs: Vec<_> = wallet.list_unspent().collect();
-        let utxos = outputs
+        let utxos: Vec<Value> = outputs
             .into_iter()
             .map(|utxo| {
-                let is_locked = wallet.is_outpoint_locked(utxo.outpoint);
-                UnspentDetails::from_local_output(&utxo, ctx.network, is_locked)
+                json!({
+                    "outpoint": utxo.outpoint.to_string(),
+                    "txout": utxo.txout,
+                    "keychain": format!("{:?}", utxo.keychain),
+                    "is_spent": utxo.is_spent,
+                    "derivation_index": utxo.derivation_index,
+                    "chain_position": utxo.chain_position,
+                    "is_locked": wallet.is_outpoint_locked(utxo.outpoint),
+                })
             })
             .collect();
 
-        Ok(ListResult::new(utxos))
+        Ok(json!({ "count": utxos.len(), "items": utxos }))
     }
 }
 
@@ -147,37 +148,24 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for UnspentCommand {
 pub struct TransactionsCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for TransactionsCommand {
-    type Output = ListResult<TransactionDetails>;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let transactions = &mut ctx.state.wallet.transactions();
 
-        let txns: Vec<TransactionDetails> = transactions
+        let txns: Vec<Value> = transactions
             .map(|tx| {
-                let total_value = tx
-                    .tx_node
-                    .output
-                    .iter()
-                    .map(|output| output.value.to_sat())
-                    .sum::<u64>();
-
-                TransactionDetails {
-                    txid: tx.tx_node.txid.to_string(),
-                    is_coinbase: tx.tx_node.is_coinbase(),
-                    wtxid: tx.tx_node.compute_wtxid().to_string(),
-                    version: serde_json::to_value(tx.tx_node.version).unwrap_or(json!(1)),
-                    version_display: tx.tx_node.version.to_string(),
-                    is_rbf: tx.tx_node.is_explicitly_rbf(),
-                    inputs: serde_json::to_value(&tx.tx_node.input).unwrap_or_default(),
-                    outputs: serde_json::to_value(&tx.tx_node.output).unwrap_or_default(),
-                    input_count: tx.tx_node.input.len(),
-                    output_count: tx.tx_node.output.len(),
-                    total_value,
-                }
+                json!({
+                    "txid": tx.tx_node.txid.to_string(),
+                    "is_coinbase": tx.tx_node.is_coinbase(),
+                    "wtxid": tx.tx_node.compute_wtxid().to_string(),
+                    "version": tx.tx_node.version,
+                    "is_rbf": tx.tx_node.is_explicitly_rbf(),
+                    "inputs": tx.tx_node.input,
+                    "outputs": tx.tx_node.output,
+                })
             })
             .collect();
 
-        Ok(ListResult::new(txns))
+        Ok(json!({ "count": txns.len(), "items": txns }))
     }
 }
 
@@ -185,11 +173,15 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for TransactionsCommand {
 pub struct BalanceCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for BalanceCommand {
-    type Output = BalanceResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let balance = ctx.state.wallet.balance();
-        Ok(BalanceResult::from(balance))
+        Ok(json!({
+            "total": balance.total().to_sat(),
+            "trusted_pending": balance.trusted_pending.to_sat(),
+            "untrusted_pending": balance.untrusted_pending.to_sat(),
+            "immature": balance.immature.to_sat(),
+            "confirmed": balance.confirmed.to_sat(),
+        }))
     }
 }
 #[derive(Debug, Parser, Clone, PartialEq)]
@@ -252,9 +244,7 @@ pub struct CreateTxCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateTxCommand {
-    type Output = PsbtResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let mut tx_builder = ctx.state.wallet.build_tx();
 
         if self.send_all {
@@ -319,7 +309,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateTxCommand {
 
         check_standard_weight(max_signed_weight(ctx.state.wallet, &psbt)?)?;
 
-        Ok(PsbtResult::new(&psbt, Some(false)))
+        Ok(json!({ "psbt": psbt.to_string(), "is_finalized": false }))
     }
 }
 
@@ -377,9 +367,7 @@ pub struct CreateSpTxCommand {
 
 #[cfg(feature = "silent-payments")]
 impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
-    type Output = RawPsbt;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let mut tx_builder = ctx.state.wallet.build_tx();
 
         let sp_recipients: Vec<SilentPaymentCode> = self
@@ -539,7 +527,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
 
         let raw_tx = psbt.extract_tx()?;
 
-        Ok(RawPsbt::new(&raw_tx))
+        Ok(json!({ "raw_tx": serialize_hex(&raw_tx) }))
     }
 }
 
@@ -577,9 +565,7 @@ pub struct BumpFeeCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for BumpFeeCommand {
-    type Output = PsbtResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
 
         let mut tx_builder = wallet.build_fee_bump(self.txid)?;
@@ -606,7 +592,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for BumpFeeCommand {
 
         check_standard_weight(max_signed_weight(wallet, &psbt)?)?;
 
-        Ok(PsbtResult::new(&psbt, Some(false)))
+        Ok(json!({ "psbt": psbt.to_string(), "is_finalized": false }))
     }
 }
 
@@ -614,17 +600,12 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for BumpFeeCommand {
 pub struct PoliciesCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for PoliciesCommand {
-    type Output = KeychainPair<serde_json::Value>;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let external_policy = wallet.policies(KeychainKind::External)?;
         let internal_policy = wallet.policies(KeychainKind::Internal)?;
 
-        Ok(KeychainPair {
-            external: serde_json::to_value(&external_policy).unwrap_or(serde_json::json!(null)),
-            internal: serde_json::to_value(&internal_policy).unwrap_or(serde_json::json!(null)),
-        })
+        Ok(json!({ "external": external_policy, "internal": internal_policy }))
     }
 }
 
@@ -632,14 +613,12 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for PoliciesCommand {
 pub struct PublicDescriptorCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for PublicDescriptorCommand {
-    type Output = KeychainPair<String>;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
-        Ok(KeychainPair {
-            external: wallet.public_descriptor(KeychainKind::External).to_string(),
-            internal: wallet.public_descriptor(KeychainKind::Internal).to_string(),
-        })
+        Ok(json!({
+            "external": wallet.public_descriptor(KeychainKind::External).to_string(),
+            "internal": wallet.public_descriptor(KeychainKind::Internal).to_string(),
+        }))
     }
 }
 
@@ -659,9 +638,7 @@ pub struct SignCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for SignCommand {
-    type Output = PsbtResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let psbt_bytes = BASE64_STANDARD.decode(&self.psbt)?;
         let mut psbt = Psbt::deserialize(&psbt_bytes)?;
@@ -672,7 +649,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for SignCommand {
             ..Default::default()
         };
         let finalized = wallet.sign(&mut psbt, signopt)?;
-        Ok(PsbtResult::new(&psbt, Some(finalized)))
+        Ok(json!({ "psbt": psbt.to_string(), "is_finalized": finalized }))
     }
 }
 
@@ -684,14 +661,12 @@ pub struct ExtractPsbtCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for ExtractPsbtCommand {
-    type Output = RawPsbt;
-
-    fn execute(&self, _ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, _ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let psbt_serialized = BASE64_STANDARD.decode(self.psbt.clone())?;
         let psbt = Psbt::deserialize(&psbt_serialized)?;
         let raw_tx = psbt.extract_tx()?;
 
-        Ok(RawPsbt::new(&raw_tx))
+        Ok(json!({ "raw_tx": serialize_hex(&raw_tx) }))
     }
 }
 
@@ -711,9 +686,7 @@ pub struct FinalizePsbtCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for FinalizePsbtCommand {
-    type Output = PsbtResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let psbt_bytes = BASE64_STANDARD.decode(&self.psbt)?;
         let mut psbt = Psbt::deserialize(&psbt_bytes)?;
@@ -726,7 +699,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for FinalizePsbtCommand {
 
         let finalized = wallet.finalize_psbt(&mut psbt, signopt)?;
 
-        Ok(PsbtResult::new(&psbt, Some(finalized)))
+        Ok(json!({ "psbt": psbt.to_string(), "is_finalized": finalized }))
     }
 }
 
@@ -738,9 +711,7 @@ pub struct CombinePsbtCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for CombinePsbtCommand {
-    type Output = PsbtResult;
-
-    fn execute(&self, _ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, _ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let mut psbts = self
             .psbt
             .iter()
@@ -761,7 +732,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CombinePsbtCommand {
                     Ok(acc)
                 })?;
 
-        Ok(PsbtResult::new(&final_psbt, Some(false)))
+        Ok(json!({ "psbt": final_psbt.to_string(), "is_finalized": false }))
     }
 }
 
@@ -787,9 +758,7 @@ pub struct SignMessageCommand {
 
 #[cfg(feature = "message_signer")]
 impl AppCommand<AppContext<OfflineOperations<'_>>> for SignMessageCommand {
-    type Output = MessageResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let address: Address = parse_address(&self.address)?;
         let signature_format = parse_signature_format(&self.signature_type)?;
@@ -808,10 +777,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for SignMessageCommand {
             self.utxos.clone(),
         )?;
 
-        Ok(MessageResult {
-            proof: Some(proof.to_base64()),
-            ..Default::default()
-        })
+        Ok(json!({ "proof": proof.to_base64() }))
     }
 }
 
@@ -833,9 +799,7 @@ pub struct VerifyMessageCommand {
 
 #[cfg(feature = "message_signer")]
 impl AppCommand<AppContext<OfflineOperations<'_>>> for VerifyMessageCommand {
-    type Output = MessageResult;
-
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &ctx.state.wallet;
 
         let address: Address = parse_address(&self.address)?;
@@ -845,11 +809,11 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for VerifyMessageCommand {
 
         let is_valid = wallet.verify_message(&parsed_proof, &self.message, &address)?;
 
-        Ok(MessageResult {
-            valid: Some(is_valid.valid),
-            proven_amount: is_valid.proven_amount.map(|a| a.to_sat()),
-            ..Default::default()
-        })
+        let mut output = json!({ "valid": is_valid.valid });
+        if let Some(amount) = is_valid.proven_amount {
+            output["proven_amount"] = json!(amount.to_sat());
+        }
+        Ok(output)
     }
 }
 
@@ -861,8 +825,7 @@ pub struct LockUtxoCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for LockUtxoCommand {
-    type Output = ListResult<String>;
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         for out_point in &self.utxos {
             if wallet.get_utxo(*out_point).is_none() {
@@ -871,11 +834,11 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for LockUtxoCommand {
             }
             wallet.lock_outpoint(*out_point);
         }
-        let locked = wallet
+        let locked: Vec<String> = wallet
             .list_locked_outpoints()
             .map(|o| o.to_string())
             .collect();
-        Ok(ListResult::new(locked))
+        Ok(json!({ "count": locked.len(), "items": locked }))
     }
 }
 
@@ -887,17 +850,16 @@ pub struct UnlockUtxoCommand {
 }
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for UnlockUtxoCommand {
-    type Output = ListResult<String>;
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         for out_point in &self.utxos {
             wallet.unlock_outpoint(*out_point);
         }
-        let locked = wallet
+        let locked: Vec<String> = wallet
             .list_locked_outpoints()
             .map(|o| o.to_string())
             .collect();
-        Ok(ListResult::new(locked))
+        Ok(json!({ "count": locked.len(), "items": locked }))
     }
 }
 
@@ -905,13 +867,12 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for UnlockUtxoCommand {
 pub struct LockedUtxosCommand {}
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for LockedUtxosCommand {
-    type Output = ListResult<String>;
-    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
-        let locked = wallet
+        let locked: Vec<String> = wallet
             .list_locked_outpoints()
             .map(|o| o.to_string())
             .collect();
-        Ok(ListResult::new(locked))
+        Ok(json!({ "count": locked.len(), "items": locked }))
     }
 }

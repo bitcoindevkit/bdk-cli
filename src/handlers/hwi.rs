@@ -14,7 +14,7 @@
 use async_hwi::AddressScript;
 use bdk_wallet::KeychainKind;
 use clap::{Parser, Subcommand};
-use serde_json::json;
+use serde_json::{Value, json};
 use std::str::FromStr;
 
 use crate::error::BDKCliError as Error;
@@ -61,9 +61,7 @@ pub enum HwiSubCommand {
 }
 
 impl AsyncAppCommand<AppContext<Init>> for HwiCommand {
-    type Output = serde_json::Value;
-
-    async fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let network = ctx.network;
         // Device-only commands operate without a wallet policy.
         let hwi_wallet = HwiWallet::default();
@@ -198,7 +196,7 @@ impl WalletHwiCommand {
         &self,
         ctx: &mut AppContext<OfflineOperations<'_>>,
         wallet_name: &str,
-    ) -> Result<serde_json::Value, Error> {
+    ) -> Result<Value, Error> {
         let network = ctx.network;
 
         let target_fp = self.fingerprint.as_deref();

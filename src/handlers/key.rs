@@ -1,15 +1,16 @@
 use crate::commands::KeySubCommand;
 use crate::error::BDKCliError as Error;
 use crate::handlers::{AppCommand, AppContext, Init};
-use crate::utils::{output::FormatOutput, types::KeyResult};
+use crate::utils::{derive_master_key_from_mnemonic, output::FormatOutput};
 use bdk_wallet::bip39::{Language, Mnemonic};
 use bdk_wallet::bitcoin::bip32::{DerivationPath, KeySource, Xpriv};
-use bdk_wallet::bitcoin::{Network, key::Secp256k1};
+use bdk_wallet::bitcoin::key::Secp256k1;
 use bdk_wallet::keys::{
-    DerivableKey, DescriptorKey, ExtendedKey, GeneratableKey, GeneratedKey, bip39::WordCount,
+    DerivableKey, DescriptorKey, GeneratableKey, GeneratedKey, bip39::WordCount,
 };
 use bdk_wallet::miniscript::{self, Segwitv0};
 use clap::{Parser, ValueEnum};
+use serde_json::{Value, json};
 
 impl KeySubCommand {
     pub fn execute(&self, ctx: &mut AppContext<Init>) -> Result<(), Error> {
@@ -63,13 +64,19 @@ pub struct GenerateKeyCommand {
 }
 
 impl AppCommand<AppContext<Init>> for GenerateKeyCommand {
-    type Output = KeyResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let mnemonic: GeneratedKey<_, miniscript::BareCtx> =
             Mnemonic::generate((self.word_count.into(), Language::English))
                 .map_err(|_| Error::Generic("Mnemonic generation error".to_string()))?;
-        derive_master_key_from_mnemonic(mnemonic.into_key(), self.password.clone(), ctx.network)
+        let mnemonic = mnemonic.into_key();
+        let (xprv, fingerprint) =
+            derive_master_key_from_mnemonic(&mnemonic, self.password.clone(), ctx.network)?;
+
+        Ok(json!({
+            "xprv": xprv.to_string(),
+            "mnemonic": mnemonic.to_string(),
+            "fingerprint": fingerprint.to_string(),
+        }))
     }
 }
 
@@ -84,9 +91,7 @@ pub struct DeriveKeyCommand {
 }
 
 impl AppCommand<AppContext<Init>> for DeriveKeyCommand {
-    type Output = KeyResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let secp = Secp256k1::new();
 
         let derived_xprv = &self.xprv.derive_priv(&secp, &self.path)?;
@@ -105,12 +110,10 @@ impl AppCommand<AppContext<Init>> for DeriveKeyCommand {
         if let DescriptorKey::Secret(desc_seckey, _, _) = derived_xprv_desc_key {
             let desc_pubkey = desc_seckey.to_public(&secp)?;
 
-            Ok(KeyResult {
-                xprv: desc_seckey.to_string(),
-                xpub: Some(desc_pubkey.to_string()),
-                mnemonic: None,
-                fingerprint: None,
-            })
+            Ok(json!({
+                "xprv": desc_seckey.to_string(),
+                "xpub": desc_pubkey.to_string(),
+            }))
         } else {
             Err(Error::Generic(
                 "Derived key is not a secret key".to_string(),
@@ -130,31 +133,15 @@ pub struct RestoreKeyCommand {
 }
 
 impl AppCommand<AppContext<Init>> for RestoreKeyCommand {
-    type Output = KeyResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let mnemonic = Mnemonic::parse_in(Language::English, &self.mnemonic)?;
-        derive_master_key_from_mnemonic(mnemonic, self.password.clone(), ctx.network)
+        let (xprv, fingerprint) =
+            derive_master_key_from_mnemonic(&mnemonic, self.password.clone(), ctx.network)?;
+
+        Ok(json!({
+            "xprv": xprv.to_string(),
+            "mnemonic": mnemonic.to_string(),
+            "fingerprint": fingerprint.to_string(),
+        }))
     }
-}
-
-/// Derives the master key from a mnemonic and optional passphrase.
-fn derive_master_key_from_mnemonic(
-    mnemonic: Mnemonic,
-    password: Option<String>,
-    network: Network,
-) -> Result<KeyResult, Error> {
-    let secp = Secp256k1::new();
-    let xkey: ExtendedKey = (mnemonic.clone(), password).into_extended_key()?;
-    let xprv = xkey
-        .into_xprv(network.into())
-        .ok_or_else(|| Error::Generic("Private key info not found".to_string()))?;
-    let fingerprint = xprv.fingerprint(&secp);
-
-    Ok(KeyResult {
-        xprv: xprv.to_string(),
-        mnemonic: Some(mnemonic.to_string()),
-        fingerprint: Some(fingerprint.to_string()),
-        xpub: None,
-    })
 }
