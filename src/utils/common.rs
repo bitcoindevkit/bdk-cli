@@ -233,11 +233,11 @@ pub fn is_mnemonic(s: &str) -> bool {
 /// Derives the master key from a mnemonic and optional passphrase.
 pub fn derive_master_key_from_mnemonic(
     mnemonic: &Mnemonic,
-    password: Option<String>,
+    passphrase: Option<String>,
     network: Network,
 ) -> Result<(Xpriv, Fingerprint), Error> {
     let secp = Secp256k1::new();
-    let xkey: ExtendedKey = (mnemonic.clone(), password).into_extended_key()?;
+    let xkey: ExtendedKey = (mnemonic.clone(), passphrase).into_extended_key()?;
     let xprv = xkey
         .into_xprv(network.into())
         .ok_or_else(|| Error::Generic("Private key info not found".to_string()))?;
