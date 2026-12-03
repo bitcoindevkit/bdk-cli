@@ -21,8 +21,9 @@ page. See [DEVELOPMENT_CYCLE.md](DEVELOPMENT_CYCLE.md) for more details.
 - Fixed `compile` panicking instead of returning an error when a key is valid on its own but the wrong shape for the requested script type (e.g. an x-only key under `sh`/`wsh`/`sh-wsh`, or an uncompressed key under `tr`)
 - Updated dependencies to resolve RUSTSEC advisories in rustls, rustls-webpki, webpki-roots, quinn-proto, h2 and zstd-sys; bumped async-hwi to 0.0.35.
 - Fixed `create_tx`, `create_dns_tx`, `create_sp_tx` and `bump_fee` building transactions over Bitcoin Core's 400,000 wu (100,000 vB) standard weight limit, which no default node relays
-- Fixed `key restore` ignoring `--password`, which restored passphrase-protected mnemonics to the wrong key
-- Fixed `key generate` silently producing a 24-word mnemonic for any `--entropy` value other than 12; values other than 12 and 24 are now rejected
+- Fixed `key restore` ignoring `--password` (now `--passphrase`), which restored passphrase-protected mnemonics to the wrong key
+- Fixed `key generate` silently producing a 24-word mnemonic for any `--entropy` (now `--word_count`) value other than 12; values other than 12 and 24 are now rejected
+- BREAKING: renamed `key generate --entropy` to `--word_count` (`-e` to `-w`), and `--password` to `--passphrase` (env `PASSWORD` to `PASSPHRASE`) in `key generate` and `key restore`
 - Gated `full_scan`'s `--scan-stop-gap` to the Electrum and Esplora backends that use it; RPC and CBF wallets now reject the flag instead of silently ignoring it, while a `STOP_GAP` environment variable keeps working for supported backends and no longer breaks unsupported ones
 - Changed `payjoin history` to return JSON instead of a rendered table
 - Fixed `wallet config --force` silently changing an existing wallet's network, which left the wallet unable to load; it is now rejected
