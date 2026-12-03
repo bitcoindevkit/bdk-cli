@@ -27,16 +27,16 @@ use crate::utils::print_wallet_events;
 use {
     crate::commands::OnlineWalletSubCommand,
     crate::error::BDKCliError as Error,
-    crate::handlers::{AppContext, AsyncAppCommand, OnlineOperations, payjoin::PayjoinManager},
-    crate::utils::{
-        is_final,
-        output::FormatOutput,
-        types::{StatusResult, TransactionResult},
+    crate::handlers::{
+        AppContext, AsyncAppCommand, OnlineOperations,
+        payjoin::{PayjoinManager, ResumeOutcome},
     },
+    crate::utils::{is_final, output::FormatOutput},
     bdk_wallet::bitcoin::{
         Psbt, Transaction, Txid, base64::Engine, base64::prelude::BASE64_STANDARD,
         consensus::Decodable, hex::FromHex,
     },
+    serde_json::{Value, json},
 };
 #[cfg(any(
     feature = "electrum",
@@ -47,33 +47,37 @@ use {
 impl OnlineWalletSubCommand {
     pub async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<(), Error> {
         match self {
-            OnlineWalletSubCommand::FullScan(full_scan_command) => {
-                let response: StatusResult = full_scan_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
-            }
-            OnlineWalletSubCommand::Sync(sync_command) => {
-                let response: StatusResult = sync_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
-            }
-            OnlineWalletSubCommand::Broadcast(broadcast_command) => {
-                let response: TransactionResult = broadcast_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
-            }
+            OnlineWalletSubCommand::FullScan(full_scan_command) => full_scan_command
+                .execute(ctx)
+                .await?
+                .write_out(std::io::stdout()),
+            OnlineWalletSubCommand::Sync(sync_command) => sync_command
+                .execute(ctx)
+                .await?
+                .write_out(std::io::stdout()),
+            OnlineWalletSubCommand::Broadcast(broadcast_command) => broadcast_command
+                .execute(ctx)
+                .await?
+                .write_out(std::io::stdout()),
             OnlineWalletSubCommand::ReceivePayjoin(receive_payjoin_command) => {
-                let response: StatusResult = receive_payjoin_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
+                receive_payjoin_command
+                    .execute(ctx)
+                    .await?
+                    .write_out(std::io::stdout())
             }
-            OnlineWalletSubCommand::SendPayjoin(send_payjoin_command) => {
-                let response: StatusResult = send_payjoin_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
-            }
-            OnlineWalletSubCommand::ResumePayjoin(resume_payjoin_command) => {
-                let response: StatusResult = resume_payjoin_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
-            }
+            OnlineWalletSubCommand::SendPayjoin(send_payjoin_command) => send_payjoin_command
+                .execute(ctx)
+                .await?
+                .write_out(std::io::stdout()),
+            OnlineWalletSubCommand::ResumePayjoin(resume_payjoin_command) => resume_payjoin_command
+                .execute(ctx)
+                .await?
+                .write_out(std::io::stdout()),
             OnlineWalletSubCommand::PayjoinHistory(payjoin_history_command) => {
-                let response: StatusResult = payjoin_history_command.execute(ctx).await?;
-                response.write_out(std::io::stdout())
+                payjoin_history_command
+                    .execute(ctx)
+                    .await?
+                    .write_out(std::io::stdout())
             }
         }
     }
@@ -143,12 +147,7 @@ impl FullScanCommand {
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for FullScanCommand {
-    type Output = StatusResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
@@ -242,9 +241,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for FullScanCommand {
                 sync_kyoto_client(wallet, client).await?;
             }
         }
-        Ok(StatusResult {
-            message: "Full scan completed successfully.".to_string(),
-        })
+        Ok(json!({ "message": "Full scan completed successfully." }))
     }
 }
 
@@ -279,12 +276,7 @@ pub struct SyncCommand;
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for SyncCommand {
-    type Output = StatusResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
         #[cfg(any(feature = "electrum", feature = "esplora"))]
@@ -371,9 +363,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for SyncCommand {
             #[cfg(feature = "cbf")]
             KyotoClient { client } => sync_kyoto_client(wallet, client).await?,
         }
-        Ok(StatusResult {
-            message: "Wallet synced successfully.".to_string(),
-        })
+        Ok(json!({ "message": "Wallet synced successfully." }))
     }
 }
 
@@ -404,12 +394,7 @@ pub struct BroadcastCommand {
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for BroadcastCommand {
-    type Output = TransactionResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let client = ctx.state.client;
 
         let tx = match (&self.psbt, &self.tx) {
@@ -437,9 +422,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for BroadcastCommand {
 
         let txid: Txid = client.broadcast(tx).await?;
 
-        Ok(TransactionResult {
-            txid: txid.to_string(),
-        })
+        Ok(json!({ "txid": txid.to_string() }))
     }
 }
 
@@ -468,19 +451,14 @@ pub struct ReceivePayjoinCommand {
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for ReceivePayjoinCommand {
-    type Output = StatusResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
         let mut payjoin_manager = PayjoinManager::new(wallet, Some(datadir), &wallet_name)?;
-        let result = payjoin_manager
+        payjoin_manager
             .receive_payjoin(
                 self.amount,
                 self.directory.clone(),
@@ -490,7 +468,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for ReceivePayjoinCommand
             )
             .await?;
 
-        Ok(StatusResult { message: result })
+        Ok(json!({}))
     }
 }
 
@@ -520,19 +498,14 @@ pub struct SendPayjoinCommand {
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for SendPayjoinCommand {
-    type Output = StatusResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
         let mut payjoin_manager = PayjoinManager::new(wallet, Some(datadir), &wallet_name)?;
-        let result = payjoin_manager
+        let txid = payjoin_manager
             .send_payjoin(
                 self.uri.clone(),
                 self.fee_rate,
@@ -541,7 +514,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for SendPayjoinCommand {
             )
             .await?;
 
-        Ok(StatusResult { message: result })
+        Ok(json!({ "txid": txid.to_string() }))
     }
 }
 
@@ -565,19 +538,14 @@ pub struct ResumePayjoinCommand {
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for ResumePayjoinCommand {
-    type Output = StatusResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
         let mut payjoin_manager = PayjoinManager::new(wallet, Some(datadir), &wallet_name)?;
-        let result = payjoin_manager
+        let outcome = payjoin_manager
             .resume_payjoins(
                 self.directory.clone(),
                 self.ohttp_relay.clone(),
@@ -586,7 +554,24 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for ResumePayjoinCommand 
             )
             .await?;
 
-        Ok(StatusResult { message: result })
+        let output = match outcome {
+            ResumeOutcome::NoSessionWithId(session_id) => json!({
+                "message": format!("No active session found for session_id {session_id}."),
+            }),
+            ResumeOutcome::NoSessions => json!({ "message": "No sessions to resume." }),
+            ResumeOutcome::Resumed {
+                total,
+                completed,
+                timed_out,
+                failed,
+            } => json!({
+                "message": format!("Resumed polling for {total} session(s)."),
+                "outcome": format!(
+                    "Completed: {completed}, timed out: {timed_out}, failed: {failed}."
+                ),
+            }),
+        };
+        Ok(output)
     }
 }
 
@@ -600,17 +585,23 @@ pub struct PayjoinHistoryCommand;
     feature = "rpc"
 ))]
 impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for PayjoinHistoryCommand {
-    type Output = StatusResult;
-
-    async fn execute(
-        &self,
-        ctx: &mut AppContext<OnlineOperations<'_>>,
-    ) -> Result<Self::Output, Error> {
+    async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
 
-        let result = PayjoinManager::history(Some(datadir), &wallet_name)?;
+        let sessions: Vec<Value> = PayjoinManager::history(Some(datadir), &wallet_name)?
+            .into_iter()
+            .map(|row| {
+                // `completed_at` stays `null` for active sessions so every row has the same keys.
+                json!({
+                    "id": row.id,
+                    "role": row.role,
+                    "status": row.status,
+                    "completed_at": row.completed_at,
+                })
+            })
+            .collect();
 
-        Ok(StatusResult { message: result })
+        Ok(json!({ "sessions": sessions }))
     }
 }

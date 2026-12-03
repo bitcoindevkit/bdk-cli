@@ -25,8 +25,9 @@ pub mod repl;
 use crate::client::BlockchainClient;
 use std::path::PathBuf;
 
-use crate::{error::BDKCliError as Error, utils::output::FormatOutput};
+use crate::error::BDKCliError as Error;
 use bdk_wallet::{Wallet, bitcoin::Network};
+use serde_json::Value;
 
 // The state for no wallet, no client.
 pub struct Init;
@@ -105,9 +106,7 @@ impl<'a> AppContext<OnlineOperations<'a>> {
 }
 
 pub trait AppCommand<C> {
-    type Output: FormatOutput;
-
-    fn execute(&self, ctx: &mut C) -> Result<Self::Output, Error>;
+    fn execute(&self, ctx: &mut C) -> Result<Value, Error>;
 }
 
 #[cfg(any(
@@ -119,9 +118,7 @@ pub trait AppCommand<C> {
     feature = "hwi"
 ))]
 pub trait AsyncAppCommand<C> {
-    type Output: FormatOutput;
-
-    async fn execute(&self, ctx: &mut C) -> Result<Self::Output, Error>;
+    async fn execute(&self, ctx: &mut C) -> Result<Value, Error>;
 }
 
 #[cfg(test)]

@@ -1,5 +1,4 @@
 use crate::handlers::Init;
-use crate::utils::types::DescriptorResult;
 use crate::{
     error::BDKCliError as Error,
     handlers::{AppCommand, AppContext},
@@ -12,14 +11,12 @@ use crate::{
     },
 };
 use clap::Parser;
+use serde_json::{Value, json};
 #[cfg(feature = "compiler")]
 use {
     crate::utils::descriptors::{CompileScriptType, compile_policy},
     bdk_wallet::miniscript::descriptor::DescriptorPublicKey,
 };
-
-#[cfg(feature = "silent-payments")]
-use crate::utils::types::StatusResult;
 
 #[derive(Parser, Debug, Clone, PartialEq)]
 pub struct DescriptorCommand {
@@ -36,19 +33,38 @@ pub struct DescriptorCommand {
     key: Option<String>,
 }
 impl AppCommand<AppContext<Init>> for DescriptorCommand {
-    type Output = DescriptorResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
-        match &self.key {
-            Some(key) => {
-                if is_mnemonic(key) {
-                    generate_descriptor_from_mnemonic(key, ctx.network.into(), &self.desc_type)
-                } else {
-                    generate_descriptors(&self.desc_type, key, ctx.network.into())
-                }
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
+        let network = ctx.network.into();
+        let (descriptors, mnemonic) = match &self.key {
+            Some(key) if is_mnemonic(key) => (
+                generate_descriptor_from_mnemonic(key, network, &self.desc_type)?,
+                Some(key.clone()),
+            ),
+            Some(key) => (generate_descriptors(&self.desc_type, key, network)?, None),
+            None => {
+                let (mnemonic, descriptors) =
+                    generate_descriptor_with_mnemonic(network, &self.desc_type)?;
+                (descriptors, Some(mnemonic.to_string()))
             }
-            None => generate_descriptor_with_mnemonic(ctx.network.into(), &self.desc_type),
+        };
+
+        let mut output = json!({
+            "public_descriptors": {
+                "external": descriptors.external.to_string(),
+                "internal": descriptors.internal.to_string(),
+            },
+        });
+        if !descriptors.keymap.is_empty() {
+            output["private_descriptors"] = json!({
+                "external": descriptors.external.to_string_with_secret(&descriptors.keymap),
+                "internal": descriptors.internal.to_string_with_secret(&descriptors.keymap),
+            });
         }
+        if let Some(mnemonic) = mnemonic {
+            output["mnemonic"] = json!(mnemonic);
+        }
+        output["fingerprint"] = json!(descriptors.fingerprint.to_string());
+        Ok(output)
     }
 }
 
@@ -76,24 +92,18 @@ pub struct CompileCommand {
 
 #[cfg(feature = "compiler")]
 impl AppCommand<AppContext<Init>> for CompileCommand {
-    type Output = DescriptorResult;
-
-    fn execute(&self, _ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, _ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let (descriptor, r) = if self.placeholders {
             compile_policy::<String>(&self.policy, self.script_type)?
         } else {
             compile_policy::<DescriptorPublicKey>(&self.policy, self.script_type)?
         };
 
-        Ok(DescriptorResult {
-            descriptor: Some(descriptor),
-            mnemonic: None,
-            multipath_descriptor: None,
-            public_descriptors: None,
-            private_descriptors: None,
-            fingerprint: None,
-            r,
-        })
+        let mut output = json!({ "descriptor": descriptor });
+        if let Some(r) = r {
+            output["r"] = json!(r);
+        }
+        Ok(output)
     }
 }
 
@@ -110,14 +120,10 @@ pub struct SilentPaymentCodeCommand {
 
 #[cfg(feature = "silent-payments")]
 impl AppCommand<AppContext<Init>> for SilentPaymentCodeCommand {
-    type Output = StatusResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let sp_code =
             bdk_sp::encoding::SilentPaymentCode::new_v0(self.scan, self.spend, ctx.network);
 
-        Ok(StatusResult {
-            message: sp_code.to_string(),
-        })
+        Ok(json!({ "message": sp_code.to_string() }))
     }
 }

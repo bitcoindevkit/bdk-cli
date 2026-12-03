@@ -14,12 +14,15 @@ use bdk_wallet::Wallet;
     feature = "rpc"
 ))]
 use bdk_wallet::WalletEvent;
-use bdk_wallet::bitcoin::base64::Engine;
-use bdk_wallet::bitcoin::base64::prelude::BASE64_STANDARD;
+use bdk_wallet::bip39::Mnemonic;
+use bdk_wallet::bitcoin::base64::{Engine, prelude::BASE64_STANDARD};
+use bdk_wallet::bitcoin::bip32::{Fingerprint, Xpriv};
+use bdk_wallet::bitcoin::key::Secp256k1;
 use bdk_wallet::bitcoin::script::PushBytesBuf;
 use bdk_wallet::bitcoin::{
     Address, FeeRate, Network, OutPoint, Psbt, ScriptBuf, Transaction, Weight,
 };
+use bdk_wallet::keys::{DerivableKey, ExtendedKey};
 use std::{
     path::{Path, PathBuf},
     str::FromStr,
@@ -225,6 +228,22 @@ pub(crate) fn prepare_wallet_db_dir(
 pub fn is_mnemonic(s: &str) -> bool {
     let word_count = s.split_whitespace().count();
     (12..=24).contains(&word_count) && s.chars().all(|c| c.is_alphanumeric() || c.is_whitespace())
+}
+
+/// Derives the master key from a mnemonic and optional passphrase.
+pub fn derive_master_key_from_mnemonic(
+    mnemonic: &Mnemonic,
+    password: Option<String>,
+    network: Network,
+) -> Result<(Xpriv, Fingerprint), Error> {
+    let secp = Secp256k1::new();
+    let xkey: ExtendedKey = (mnemonic.clone(), password).into_extended_key()?;
+    let xprv = xkey
+        .into_xprv(network.into())
+        .ok_or_else(|| Error::Generic("Private key info not found".to_string()))?;
+    let fingerprint = xprv.fingerprint(&secp);
+
+    Ok((xprv, fingerprint))
 }
 
 #[cfg(feature = "cbf")]

@@ -10,16 +10,14 @@ use crate::client::ClientType;
 use crate::commands::{WalletOpts, WalletsSubCommand};
 use crate::config::{WalletConfig, WalletConfigInner, remove_wallet_from_config_file};
 use crate::error::BDKCliError as Error;
-use crate::handlers::Init;
-use crate::handlers::{AppCommand, AppContext};
+use crate::handlers::{AppCommand, AppContext, Init};
 #[cfg(any(feature = "sqlite", feature = "redb"))]
 use crate::persister::DatabaseType;
 use crate::persister::wallet_data_exists;
-use crate::utils::descriptors::validate_descriptor_pair;
-use crate::utils::output::FormatOutput;
-use crate::utils::types::{StatusResult, WalletsListResult};
+use crate::utils::{descriptors::validate_descriptor_pair, output::FormatOutput};
 use bdk_wallet::bitcoin::Network;
 use clap::Args;
+use serde_json::{Value, json};
 
 #[derive(Args, Debug, Clone, PartialEq)]
 pub struct SaveConfigCommand {
@@ -32,9 +30,7 @@ pub struct SaveConfigCommand {
 }
 
 impl AppCommand<AppContext<Init>> for SaveConfigCommand {
-    type Output = StatusResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         if ctx.network == Network::Bitcoin {
             eprintln!("WARNING: Configuring for Bitcoin MAINNET. Experimental software!");
         }
@@ -73,8 +69,7 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
 
         if config.wallets.contains_key(wallet_name.as_str()) && !self.force {
             return Err(Error::Generic(format!(
-                "Wallet '{}' already exists. Use --force to overwrite.",
-                wallet_name
+                "Wallet '{wallet_name}' already exists. Use --force to overwrite."
             )));
         };
 
@@ -82,8 +77,8 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
             && existing.network != ctx.network.to_string()
         {
             return Err(Error::Generic(format!(
-                "Wallet '{}' is configured for network '{}', and --force cannot change it to '{}'.",
-                wallet_name, existing.network, ctx.network
+                "Wallet '{wallet_name}' is configured for network '{}', and --force cannot change it to '{}'.",
+                existing.network, ctx.network
             )));
         }
 
@@ -160,13 +155,12 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
             .save(&ctx.datadir)
             .map_err(|error| Error::Generic(error.to_string()))?;
 
-        Ok(StatusResult {
-            message: format!(
-                "Wallet '{}' initialized successfully in {:?}",
-                wallet_name,
+        Ok(json!({
+            "message": format!(
+                "Wallet '{wallet_name}' initialized successfully in {:?}",
                 ctx.datadir.join("config.toml")
             ),
-        })
+        }))
     }
 }
 
@@ -174,15 +168,13 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
 pub struct ListWalletsCommand;
 
 impl AppCommand<AppContext<Init>> for ListWalletsCommand {
-    type Output = WalletsListResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let config = match WalletConfig::load(&ctx.datadir)? {
             Some(cfg) => cfg,
             None => return Err(Error::Generic("No wallets configured yet.".into())),
         };
 
-        Ok(WalletsListResult(config.wallets))
+        Ok(serde_json::to_value(config.wallets)?)
     }
 }
 
@@ -194,9 +186,7 @@ pub struct DeleteWalletConfigCommand {
 }
 
 impl AppCommand<AppContext<Init>> for DeleteWalletConfigCommand {
-    type Output = StatusResult;
-
-    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Self::Output, Error> {
+    fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let config = match WalletConfig::load(&ctx.datadir)? {
             Some(config) => config,
             None => return Err(Error::Generic("No wallets configured yet.".into())),
@@ -236,12 +226,12 @@ impl AppCommand<AppContext<Init>> for DeleteWalletConfigCommand {
 
         remove_wallet_from_config_file(&ctx.datadir, &self.wallet_name)?;
 
-        Ok(StatusResult {
-            message: format!(
+        Ok(json!({
+            "message": format!(
                 "Wallet configuration '{}' deleted successfully",
                 self.wallet_name
             ),
-        })
+        }))
     }
 }
 
