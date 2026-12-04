@@ -394,6 +394,31 @@ pub struct CreateSpTxCommand {
 impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
     fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let network = ctx.state.wallet.network();
+        let mut condition = Condition::default();
+        for (keychain, descriptor) in ctx.state.wallet.keychains() {
+            let policy = descriptor
+                .extract_policy(
+                    &SignersContainer::default(),
+                    BuildSatisfaction::None,
+                    ctx.state.wallet.secp_ctx(),
+                )?
+                .expect("wallet descriptors must have a policy");
+
+            let policy_path = match keychain {
+                KeychainKind::External => self.external_policy.as_deref(),
+                KeychainKind::Internal => self.internal_policy.as_deref(),
+            }
+            .map(serde_json::from_str::<BTreeMap<String, Vec<usize>>>)
+            .transpose()?
+            .unwrap_or_default();
+
+            let policy_condition = policy
+                .get_condition(&policy_path)
+                .map_err(|e| Error::Generic(e.to_string()))?;
+            condition = condition
+                .merge(&policy_condition)
+                .map_err(|e| Error::Generic(e.to_string()))?;
+        }
         let mut tx_builder = ctx.state.wallet.build_tx();
 
         let sp_recipients: Vec<SilentPaymentCode> = self
@@ -481,19 +506,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
             tx_builder.add_data(data);
         }
 
-        let policies = vec![
-            self.external_policy
-                .as_ref()
-                .map(|p| (p, KeychainKind::External)),
-            self.internal_policy
-                .as_ref()
-                .map(|p| (p, KeychainKind::Internal)),
-        ];
-
-        for (policy, keychain) in policies.into_iter().flatten() {
-            let policy = serde_json::from_str::<BTreeMap<String, Vec<usize>>>(policy)?;
-            tx_builder.policy_path(policy, keychain);
-        }
+        tx_builder.set_condition(condition);
 
         let mut psbt = tx_builder.finish()?;
 
@@ -637,9 +650,14 @@ pub struct PoliciesCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for PoliciesCommand {
     fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
-        let wallet = &mut ctx.state.wallet;
-        let external_policy = wallet.policies(KeychainKind::External)?;
-        let internal_policy = wallet.policies(KeychainKind::Internal)?;
+        let wallet = &ctx.state.wallet;
+        let signers = SignersContainer::default();
+        let external_policy = wallet
+            .public_descriptor(KeychainKind::External)
+            .extract_policy(&signers, BuildSatisfaction::None, wallet.secp_ctx())?;
+        let internal_policy = wallet
+            .public_descriptor(KeychainKind::Internal)
+            .extract_policy(&signers, BuildSatisfaction::None, wallet.secp_ctx())?;
 
         Ok(json!({ "external": external_policy, "internal": internal_policy }))
     }
