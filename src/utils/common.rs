@@ -15,6 +15,7 @@ use bdk_wallet::Wallet;
 ))]
 use bdk_wallet::WalletEvent;
 use bdk_wallet::bip39::Mnemonic;
+use bdk_wallet::bitcoin::address::NetworkUnchecked;
 use bdk_wallet::bitcoin::base64::{Engine, prelude::BASE64_STANDARD};
 use bdk_wallet::bitcoin::bip32::{Fingerprint, Xpriv};
 use bdk_wallet::bitcoin::key::Secp256k1;
@@ -72,17 +73,42 @@ pub(crate) fn is_final(psbt: &Psbt) -> Result<(), Error> {
 }
 
 /// Parse the recipient (Address,Amount) argument from cli input.
-pub(crate) fn parse_recipient(s: &str) -> Result<(ScriptBuf, u64), String> {
+pub(crate) fn parse_recipient(s: &str) -> Result<(Address<NetworkUnchecked>, u64), String> {
     let parts: Vec<_> = s.split(':').collect();
     if parts.len() != 2 {
         return Err("Invalid format".to_string());
     }
-    let addr = Address::from_str(parts[0])
-        .map_err(|e| e.to_string())?
-        .assume_checked();
+    let addr = Address::from_str(parts[0]).map_err(|e| e.to_string())?;
     let val = u64::from_str(parts[1]).map_err(|e| e.to_string())?;
 
-    Ok((addr.script_pubkey(), val))
+    Ok((addr, val))
+}
+
+/// Convert a recipient address to a script pubkey, requiring the wallet's network.
+pub(crate) fn recipient_script(
+    address: &Address<NetworkUnchecked>,
+    network: Network,
+) -> Result<ScriptBuf, Error> {
+    Ok(address.clone().require_network(network)?.script_pubkey())
+}
+
+/// Whether a silent payment code can be used to pay on `network`.
+///
+/// The `tsp` prefix is shared by testnet, testnet4 and signet, so codes have to
+/// be matched by network family rather than by equality: `bdk_sp` reports every
+/// `tsp` code as [`Network::Testnet`] no matter which of those networks it came
+/// from. Only the prefix matters, the keys and the payment derivation are the
+/// same on all networks.
+#[cfg(feature = "silent-payments")]
+pub(crate) fn sp_code_valid_for_network(code: &SilentPaymentCode, network: Network) -> bool {
+    match network {
+        Network::Bitcoin => code.network == Network::Bitcoin,
+        Network::Testnet | Network::Testnet4 | Network::Signet => matches!(
+            code.network,
+            Network::Testnet | Network::Testnet4 | Network::Signet
+        ),
+        Network::Regtest => code.network == Network::Regtest,
+    }
 }
 
 #[cfg(any(feature = "electrum", feature = "esplora", feature = "rpc"))]
@@ -104,10 +130,11 @@ pub(crate) fn parse_outpoint(s: &str) -> Result<OutPoint, Error> {
     Ok(OutPoint::from_str(s)?)
 }
 
-/// Parse an address string into `Address<NetworkChecked>`.
-pub(crate) fn parse_address(address_str: &str) -> Result<Address, Error> {
+/// Parse an address string into `Address<NetworkChecked>`, requiring `network`.
+#[cfg(feature = "message_signer")]
+pub(crate) fn parse_address(address_str: &str, network: Network) -> Result<Address, Error> {
     let unchecked_address = Address::from_str(address_str)?;
-    Ok(unchecked_address.assume_checked())
+    Ok(unchecked_address.require_network(network)?)
 }
 
 /// Parse a fee rate, given in sat/vB, from input.
@@ -756,6 +783,103 @@ mod tests {
                 parse_fee_rate(input).is_err(),
                 "fee rate '{input}' should be rejected"
             );
+        }
+    }
+
+    #[test]
+    fn recipient_script_accepts_addresses_valid_for_the_network() {
+        let regtest = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080"
+            .parse::<Address<NetworkUnchecked>>()
+            .unwrap();
+        assert_eq!(
+            recipient_script(&regtest, Network::Regtest).unwrap(),
+            regtest.assume_checked_ref().script_pubkey()
+        );
+
+        // `tb1` addresses belong to testnet, testnet4 and signet alike.
+        let testnet = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+            .parse::<Address<NetworkUnchecked>>()
+            .unwrap();
+        for network in [Network::Testnet, Network::Testnet4, Network::Signet] {
+            assert!(
+                recipient_script(&testnet, network).is_ok(),
+                "a tb1 address should be valid on {network}"
+            );
+        }
+    }
+
+    #[test]
+    fn recipient_script_rejects_addresses_from_another_network() {
+        let testnet = "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx"
+            .parse::<Address<NetworkUnchecked>>()
+            .unwrap();
+
+        for network in [Network::Bitcoin, Network::Regtest] {
+            let error = recipient_script(&testnet, network).unwrap_err();
+            assert!(
+                error.to_string().contains("is not valid on"),
+                "unexpected error for {network}: {error}"
+            );
+        }
+    }
+
+    #[cfg(feature = "silent-payments")]
+    mod silent_payment_network_tests {
+        use super::*;
+
+        fn code(network: Network) -> SilentPaymentCode {
+            let scan = bdk_sp::bitcoin::secp256k1::PublicKey::from_str(
+                "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+            )
+            .unwrap();
+            let spend = bdk_sp::bitcoin::secp256k1::PublicKey::from_str(
+                "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+            )
+            .unwrap();
+            SilentPaymentCode::new_v0(scan, spend, network)
+        }
+
+        #[test]
+        fn testnet_codes_are_accepted_on_every_test_network() {
+            // Parsing a `tsp` code always reports `Network::Testnet`, but the
+            // same code must also be accepted on testnet4 and signet.
+            let encoded = code(Network::Testnet).to_string();
+            let parsed = SilentPaymentCode::try_from(encoded.as_str()).unwrap();
+            assert_eq!(parsed.network, Network::Testnet);
+
+            for network in [Network::Testnet, Network::Testnet4, Network::Signet] {
+                assert!(
+                    sp_code_valid_for_network(&parsed, network),
+                    "a tsp code should be valid on {network}"
+                );
+            }
+            assert!(!sp_code_valid_for_network(&parsed, Network::Bitcoin));
+            assert!(!sp_code_valid_for_network(&parsed, Network::Regtest));
+        }
+
+        #[test]
+        fn mainnet_and_regtest_codes_are_not_interchangeable() {
+            let mainnet = code(Network::Bitcoin);
+            assert!(sp_code_valid_for_network(&mainnet, Network::Bitcoin));
+            for network in [
+                Network::Testnet,
+                Network::Testnet4,
+                Network::Signet,
+                Network::Regtest,
+            ] {
+                assert!(!sp_code_valid_for_network(&mainnet, network));
+            }
+
+            let regtest = code(Network::Regtest);
+            assert!(sp_code_valid_for_network(&regtest, Network::Regtest));
+            for network in [
+                Network::Bitcoin,
+                Network::Testnet,
+                Network::Testnet4,
+                Network::Signet,
+            ] {
+                assert!(!sp_code_valid_for_network(&regtest, network));
+            }
         }
     }
 }

@@ -8,12 +8,16 @@ mod test_offline {
 
     static WALLET_NAME: &str = "test_config_wallet";
     /// A `--to` argument, the wallet is unfunded, so nothing is spent.
-    static RECIPIENT: &str = "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4:10000";
+    static RECIPIENT: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080:10000";
 
     /// Helper to spin up a sandboxed CLI with the generated descriptors
     fn setup_wallet_config() -> (BdkCli, Command) {
+        setup_wallet_config_for("regtest")
+    }
+
+    fn setup_wallet_config_for(network: &str) -> (BdkCli, Command) {
         let temp_dir = TempDir::new().unwrap();
-        let cli = BdkCli::new("regtest", Some(temp_dir.path().to_path_buf()));
+        let cli = BdkCli::new(network, Some(temp_dir.path().to_path_buf()));
 
         // generate descriptors
         let desc = cli
@@ -174,16 +178,10 @@ mod test_offline {
         cmd_init.assert().success();
 
         // create transaction
-        cli.wallet_cmd(&[
-            "--wallet",
-            WALLET_NAME,
-            "create_tx",
-            "--to",
-            "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4:1000",
-        ])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains("Insufficient"));
+        cli.wallet_cmd(&["--wallet", WALLET_NAME, "create_tx", "--to", RECIPIENT])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("Insufficient"));
     }
 
     #[test]
@@ -377,6 +375,188 @@ mod test_offline {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"valid\": false"));
+    }
+
+    #[cfg(feature = "message_signer")]
+    #[test]
+    fn test_sign_message_rejects_address_from_wrong_network() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        // Wallet is regtest, address is testnet.
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "sign_message",
+            "--message",
+            "wrong network",
+            "--address",
+            "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not valid on regtest"));
+    }
+
+    #[test]
+    fn test_create_tx_rejects_address_from_wrong_network() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        // Wallet is regtest, recipient is testnet.
+        let recipient = "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4:1000";
+        cli.wallet_cmd(&["--wallet", WALLET_NAME, "create_tx", "--to", recipient])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("is not valid on regtest"));
+    }
+
+    #[cfg(feature = "silent-payments")]
+    #[test]
+    fn test_create_sp_tx_rejects_address_from_wrong_network() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        let sp_code = cli
+            .cmd(
+                "silent_payment_code",
+                &[
+                    "--scan_key",
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                    "--spend_key",
+                    "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                ],
+            )
+            .output()
+            .unwrap();
+        let sp_code: Value = serde_json::from_slice(&sp_code.stdout).unwrap();
+        let sp_recipient = format!("{}:1000", sp_code["message"].as_str().unwrap());
+
+        // Wallet is regtest, recipient is testnet.
+        let recipient = "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4:1000";
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_sp_tx",
+            "--to",
+            recipient,
+            "--to-sp",
+            &sp_recipient,
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not valid on regtest"));
+    }
+
+    #[cfg(feature = "silent-payments")]
+    #[test]
+    fn test_create_sp_tx_rejects_code_from_wrong_network() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        // Wallet is regtest, silent payment code is testnet.
+        let sp_code = BdkCli::new("testnet", cli.datadir.clone())
+            .cmd(
+                "silent_payment_code",
+                &[
+                    "--scan_key",
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                    "--spend_key",
+                    "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                ],
+            )
+            .output()
+            .unwrap();
+        let sp_code: Value = serde_json::from_slice(&sp_code.stdout).unwrap();
+        let sp_recipient = format!("{}:1000", sp_code["message"].as_str().unwrap());
+
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_sp_tx",
+            "--to-sp",
+            &sp_recipient,
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not valid for regtest"));
+    }
+
+    #[cfg(feature = "silent-payments")]
+    #[test]
+    fn test_create_sp_tx_accepts_testnet_code_on_signet() {
+        let (cli, mut cmd_init) = setup_wallet_config_for("signet");
+        cmd_init.assert().success();
+
+        // A signet `tsp` code parses as `Network::Testnet` in bdk_sp, but it
+        // must still be accepted by a signet wallet.
+        let sp_code = cli
+            .cmd(
+                "silent_payment_code",
+                &[
+                    "--scan_key",
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                    "--spend_key",
+                    "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                ],
+            )
+            .output()
+            .unwrap();
+        let sp_code: Value = serde_json::from_slice(&sp_code.stdout).unwrap();
+        let message = sp_code["message"].as_str().unwrap();
+        assert!(
+            message.starts_with("tsp1"),
+            "a signet code should use the shared tsp prefix, got {message}"
+        );
+        let sp_recipient = format!("{message}:1000");
+
+        // The wallet is empty, so the command fails on funds, not on the code.
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_sp_tx",
+            "--to-sp",
+            &sp_recipient,
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("Insufficient"))
+        .stderr(predicate::str::contains("not valid on").not());
+    }
+
+    #[cfg(feature = "dns_payment")]
+    #[test]
+    fn test_create_dns_tx_rejects_address_from_wrong_network() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        // Wallet is regtest, recipient is testnet.
+        let recipient = "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4:1000";
+        cli.wallet_cmd(&["--wallet", WALLET_NAME, "create_dns_tx", "--to", recipient])
+            .assert()
+            .failure()
+            .stderr(predicate::str::contains("is not valid on regtest"));
+    }
+
+    #[test]
+    fn test_create_tx_send_all_rejects_address_from_wrong_network() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        // `--send_all` goes through `drain_to`, which must validate the address
+        // before it is turned into an output script.
+        let recipient = "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4:0";
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_tx",
+            "--send_all",
+            "--to",
+            recipient,
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("is not valid on regtest"));
     }
 
     #[test]
