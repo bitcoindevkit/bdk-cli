@@ -10,7 +10,7 @@ mod test_online {
     use tempfile::TempDir;
 
     static WALLET_NAME: &str = "test_online_wallet";
-    static RECIPIENT: &str = "tb1p4tp4l6glyr2gs94neqcpr5gha7344nfyznfkc8szkreflscsdkgqsdent4";
+    static RECIPIENT: &str = "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080";
 
     /// Spins up the envt, a Regtest node + electrs, and saves the wallet config.
     fn setup_online_wallet() -> (BdkCli, Command, TestEnv) {
@@ -414,6 +414,33 @@ mod test_online {
         env.wait_until_electrum_sees_txid(original_txid, Duration::from_secs(10))
             .expect("electrs did not see the broadcast tx");
         cli_sync(&cli);
+
+        // A shrink address from another network must be rejected instead of
+        // silently building a PSBT that pays it.
+        let output = cli
+            .wallet_cmd(&[
+                "--wallet",
+                WALLET_NAME,
+                "bump_fee",
+                "--txid",
+                &original_txid.to_string(),
+                "--fee_rate",
+                "10.0",
+                "--shrink",
+                "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            ])
+            .output()
+            .expect("failed to spawn `bump_fee --shrink`");
+        assert!(
+            !output.status.success(),
+            "bump_fee should reject a shrink address from another network, got: {}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("is not valid on regtest"),
+            "unexpected error message: {stderr}"
+        );
 
         // Bump to a much higher fee rate; this should replace the original tx.
         let bumped_json = run_wallet_json(

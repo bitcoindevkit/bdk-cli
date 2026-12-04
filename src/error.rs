@@ -84,7 +84,7 @@ pub enum BDKCliError {
     )]
     NonStandardTxWeight { weight: Weight },
 
-    #[error("ParseError: {0}")]
+    #[error("ParseError: {}", display_parse_error(.0))]
     ParseError(#[from] bdk_wallet::bitcoin::address::ParseError),
 
     #[error("ParseOutPointError: {0}")]
@@ -254,5 +254,18 @@ where
 {
     fn from(e: payjoin::persist::PersistedError<ApiErr, StorageErr, ErrorState>) -> Self {
         BDKCliError::Generic(e.to_string())
+    }
+}
+
+/// Format an address parse error together with its underlying cause.
+///
+/// `rust-bitcoin`'s `ParseError` only prints a generic summary such as
+/// "validation error"; the useful detail (e.g. which network an address belongs
+/// to) lives in its source.
+fn display_parse_error(error: &bdk_wallet::bitcoin::address::ParseError) -> String {
+    use std::error::Error as _;
+    match error.source() {
+        Some(source) => source.to_string(),
+        None => error.to_string(),
     }
 }
