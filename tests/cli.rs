@@ -15,6 +15,7 @@ mod common;
 
 mod integration {
     mod init;
+    mod mainnet_warning;
     mod offline;
     mod online;
     mod proxy;
