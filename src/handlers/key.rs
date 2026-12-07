@@ -49,18 +49,24 @@ impl From<MnemonicWordCount> for WordCount {
 
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
 pub struct GenerateKeyCommand {
-    /// Entropy level based on number of random seed mnemonic words.
+    /// Number of words in the generated mnemonic.
     #[arg(
         env = "WORD_COUNT",
-        short = 'e',
-        long = "entropy",
+        short = 'w',
+        long = "word_count",
         value_enum,
         default_value_t = MnemonicWordCount::Words12
     )]
     word_count: MnemonicWordCount,
-    /// Seed password.
-    #[arg(env = "PASSWORD", short = 'p', long = "password")]
-    password: Option<String>,
+    /// Optional BIP-39 passphrase. Restoring the key needs the same mnemonic and
+    /// passphrase; a different passphrase gives a different key, not an error.
+    #[arg(
+        env = "PASSPHRASE",
+        hide_env_values = true,
+        short = 'p',
+        long = "passphrase"
+    )]
+    passphrase: Option<String>,
 }
 
 impl AppCommand<AppContext<Init>> for GenerateKeyCommand {
@@ -70,7 +76,7 @@ impl AppCommand<AppContext<Init>> for GenerateKeyCommand {
                 .map_err(|_| Error::Generic("Mnemonic generation error".to_string()))?;
         let mnemonic = mnemonic.into_key();
         let (xprv, fingerprint) =
-            derive_master_key_from_mnemonic(&mnemonic, self.password.clone(), ctx.network)?;
+            derive_master_key_from_mnemonic(&mnemonic, self.passphrase.clone(), ctx.network)?;
 
         Ok(json!({
             "xprv": xprv.to_string(),
@@ -125,18 +131,29 @@ impl AppCommand<AppContext<Init>> for DeriveKeyCommand {
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
 pub struct RestoreKeyCommand {
     /// Seed mnemonic words, must be quoted (eg. "word1 word2 ...").
-    #[arg(env = "MNEMONIC", short = 'm', long = "mnemonic")]
+    #[arg(
+        env = "MNEMONIC",
+        hide_env_values = true,
+        short = 'm',
+        long = "mnemonic"
+    )]
     mnemonic: String,
-    /// Seed password.
-    #[arg(env = "PASSWORD", short = 'p', long = "password")]
-    password: Option<String>,
+    /// Optional BIP-39 passphrase. Restoring the key needs the same mnemonic and
+    /// passphrase; a different passphrase gives a different key, not an error.
+    #[arg(
+        env = "PASSPHRASE",
+        hide_env_values = true,
+        short = 'p',
+        long = "passphrase"
+    )]
+    passphrase: Option<String>,
 }
 
 impl AppCommand<AppContext<Init>> for RestoreKeyCommand {
     fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
         let mnemonic = Mnemonic::parse_in(Language::English, &self.mnemonic)?;
         let (xprv, fingerprint) =
-            derive_master_key_from_mnemonic(&mnemonic, self.password.clone(), ctx.network)?;
+            derive_master_key_from_mnemonic(&mnemonic, self.passphrase.clone(), ctx.network)?;
 
         Ok(json!({
             "xprv": xprv.to_string(),
