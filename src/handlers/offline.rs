@@ -562,11 +562,13 @@ pub struct BumpFeeCommand {
     #[arg(env = "TXID", long = "txid")]
     pub txid: Txid,
 
-    /// Allows the wallet to reduce the amount to the specified address in order to increase fees.
-    #[arg(env = "SHRINK_ADDRESS", long = "shrink")]
+    /// Pay the extra fee by reducing the original output to this address, instead
+    /// of the change. The address must match exactly one output of the transaction.
+    #[arg(env = "SHRINK_ADDRESS", long = "shrink", conflicts_with = "utxos")]
     pub shrink_address: Option<Address<NetworkUnchecked>>,
 
-    /// Make a PSBT that can be signed by offline signers and hardware wallets. Forces the addition of `non_witness_utxo` and more details to let the signer identify the change output.
+    /// Make a PSBT that can be signed by offline signers and hardware wallets. Forces the
+    /// addition of `non_witness_utxo` and more details to let the signer identify the change output.
     #[arg(long = "offline_signer")]
     pub offline_signer: bool,
 
@@ -594,11 +596,35 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for BumpFeeCommand {
         let network = ctx.state.wallet.network();
         let wallet = &mut ctx.state.wallet;
 
+        let original_outputs = wallet
+            .get_tx(self.txid)
+            .map(|wallet_tx| wallet_tx.tx_node.tx.output.clone())
+            .unwrap_or_default();
+
         let mut tx_builder = wallet.build_fee_bump(self.txid)?;
         tx_builder.fee_rate(self.fee_rate);
 
+        // `build_fee_bump` keeps every output except the change at its original amount, and
+        // `drain_to` only redirects the leftover. To shrink an output, keep all the others
+        // (change included) as fixed recipients and drain the leftover into the shrunk one.
         if let Some(address) = &self.shrink_address {
-            tx_builder.drain_to(checked_script_pubkey(address, network)?);
+            let script_pubkey = checked_script_pubkey(address, network)?;
+            let (shrunk, kept): (Vec<_>, Vec<_>) = original_outputs
+                .into_iter()
+                .map(|txout| (txout.script_pubkey, txout.value))
+                .partition(|(spk, _)| *spk == script_pubkey);
+            if shrunk.len() != 1 {
+                return Err(Error::Generic(format!(
+                    "--shrink address must match exactly one output of transaction {}, found {}",
+                    self.txid,
+                    shrunk.len()
+                )));
+            }
+            // Spend only the original inputs, so the wallet never tops up the shrunk output.
+            tx_builder
+                .set_recipients(kept)
+                .drain_to(script_pubkey)
+                .manually_selected_only();
         }
 
         if self.offline_signer {

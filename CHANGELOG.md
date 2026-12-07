@@ -29,6 +29,7 @@ page. See [DEVELOPMENT_CYCLE.md](DEVELOPMENT_CYCLE.md) for more details.
 - Fixed `wallet config --force` silently changing an existing wallet's network, which left the wallet unable to load; it is now rejected
 - Fixed transaction creation to reject addresses and silent payment codes from a different network instead of silently using them
 - Changed `receive_payjoin`, `send_payjoin`, `resume_payjoin`, `payjoin_history` and `resolve_dns_recipient` to print their JSON directly instead of as a string inside a `message` field; `resolve_dns_recipient` now leaves out `description`, `min_amount` and `max_amount` when they are not set
+- Fixed `bump_fee --shrink <ADDRESS>` never reducing the output that pays `<ADDRESS>`: it sent the wallet's change to `<ADDRESS>` as an extra output, and failed with insufficient funds on send-all transactions. The extra fee is now taken from the output that pays `<ADDRESS>`, which must match exactly one output of the transaction, and `--shrink` can no longer be combined with `--utxos`
 
 ## [4.0.0]
 
