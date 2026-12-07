@@ -121,6 +121,7 @@ impl WalletPersister for Persister {
 }
 
 #[cfg(any(feature = "sqlite", feature = "redb"))]
+#[allow(deprecated)]
 pub(crate) fn new_persisted_wallet<P: WalletPersister>(
     network: Network,
     persister: &mut P,
@@ -147,6 +148,7 @@ where
         }
         params
     };
+    // bdk_message_signer still signs through Wallet's internal signer container.
     wallet_load_params = wallet_load_params.extract_keys();
 
     let wallet_opt = wallet_load_params
