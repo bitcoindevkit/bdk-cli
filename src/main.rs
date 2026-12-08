@@ -194,6 +194,10 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                 .await
                 .map_err(Error::Generic)?;
 
+                // Persist after every completed command, so a later crash or Ctrl-C
+                // cannot discard commands that already ran, matching the non-REPL path.
+                wallet.persist()?;
+
                 if should_exit {
                     break;
                 }
