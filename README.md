@@ -384,6 +384,17 @@ cargo run --features electrum wallet -w my_wallet full_scan
 
 Note that each wallet has its own configuration, allowing multiple wallets with different configurations.
 
+#### Restoring a wallet with a wider lookahead
+
+By default the wallet derives and watches 25 script pubkeys beyond the last revealed address. If a restored wallet may have used addresses past that window, pass the wallet-level `--lookahead` option next to `-w`. It applies to all wallet commands, including `sync` and `full_scan`, and to the wallet loaded for a `repl` session:
+
+```shell
+cargo run --features rpc -- wallet -w my_wallet --lookahead 100 full_scan
+cargo run --features rpc -- repl -w my_wallet --lookahead 100
+```
+
+For RPC scans the lookahead is the discovery limit: a lookahead of 100 covers external indexes 0 through 99, so use 101 to reach index 100. The lookahead is not saved in the wallet database, so pass it on each run that needs the wider window. Electrum and Esplora `full_scan` discovery is still governed by `--scan-stop-gap`.
+
 #### Manage saved Wallet Configs
 
 To view all saved wallet configurations:

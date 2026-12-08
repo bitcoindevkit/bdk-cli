@@ -1282,3 +1282,285 @@ mod test_esplora {
         );
     }
 }
+
+#[cfg(feature = "rpc")]
+mod test_rpc_lookahead {
+    use crate::common::BdkCli;
+    use bdk_testenv::{TestEnv, bitcoincore_rpc::RpcApi};
+    use bdk_wallet::{
+        KeychainKind,
+        bitcoin::{Address, Amount, Network},
+    };
+    use serde_json::Value;
+    use tempfile::TempDir;
+
+    /// The amount sent to each single-index wallet.
+    const FUNDED_SATS: u64 = 50_000_000;
+
+    struct RpcEnv {
+        env: TestEnv,
+        rpc_url: String,
+        cookie: String,
+        cli: BdkCli,
+        _temp_dir: TempDir,
+    }
+
+    impl RpcEnv {
+        fn new() -> Self {
+            let env = TestEnv::new().expect("start testenv");
+            let rpc_url = env.bitcoind.rpc_url();
+            let cookie = env
+                .bitcoind
+                .params
+                .cookie_file
+                .to_str()
+                .unwrap()
+                .to_string();
+
+            let temp_dir = TempDir::new().unwrap();
+            let cli = BdkCli::new("regtest", Some(temp_dir.path().to_path_buf()));
+
+            Self {
+                env,
+                rpc_url,
+                cookie,
+                cli,
+                _temp_dir: temp_dir,
+            }
+        }
+
+        /// Saves a fresh wallet config and returns its external descriptor.
+        fn config_wallet(&self, name: &str) -> String {
+            let desc = self
+                .cli
+                .cmd("descriptor", &["--type", "tr"])
+                .output()
+                .unwrap();
+            let dv: Value = serde_json::from_slice(&desc.stdout).unwrap();
+            let ext = dv["private_descriptors"]["external"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            let int = dv["private_descriptors"]["internal"].as_str().unwrap();
+
+            self.cli
+                .build_base_cmd()
+                .args(["wallet", "--wallet", name, "config"])
+                .args(["--ext-descriptor", &ext, "--int-descriptor", int])
+                .args(["--client-type", "rpc", "--database-type", "sqlite"])
+                .args(["--url", &self.rpc_url])
+                .arg(&self.cookie)
+                .assert()
+                .success();
+
+            ext
+        }
+
+        /// Derives the address at `index` without revealing earlier indexes.
+        fn address_at(ext: &str, index: u32) -> Address {
+            bdk_wallet::Wallet::create_single(ext.to_string())
+                .network(Network::Regtest)
+                .create_wallet_no_persist()
+                .unwrap()
+                .peek_address(KeychainKind::External, index)
+                .address
+        }
+
+        fn run(
+            &self,
+            name: &str,
+            lookahead: Option<u32>,
+            command: &str,
+            extra: &[&str],
+        ) -> std::process::Output {
+            let mut cmd = self.cli.build_base_cmd();
+            cmd.args(["wallet", "--wallet", name]);
+            if let Some(lookahead) = lookahead {
+                cmd.args(["--lookahead", &lookahead.to_string()]);
+            }
+            cmd.arg(command);
+            cmd.args(extra);
+            cmd.output().unwrap()
+        }
+
+        #[cfg(feature = "repl")]
+        fn repl(&self, name: &str, lookahead: Option<u32>, stdin: &str) -> std::process::Output {
+            let mut cmd = self.cli.build_base_cmd();
+            cmd.args(["repl", "--wallet", name]);
+            if let Some(lookahead) = lookahead {
+                cmd.args(["--lookahead", &lookahead.to_string()]);
+            }
+            cmd.write_stdin(stdin);
+            cmd.output().unwrap()
+        }
+
+        fn full_scan(&self, name: &str, lookahead: Option<u32>) -> u64 {
+            let out = self.run(name, lookahead, "full_scan", &[]);
+            assert!(
+                out.status.success(),
+                "full_scan with lookahead {lookahead:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            self.balance(name)
+        }
+
+        fn sync(&self, name: &str, lookahead: Option<u32>) -> u64 {
+            let out = self.run(name, lookahead, "sync", &[]);
+            assert!(
+                out.status.success(),
+                "sync with lookahead {lookahead:?} failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            self.balance(name)
+        }
+
+        fn balance(&self, name: &str) -> u64 {
+            let out = self.run(name, None, "balance", &[]);
+            assert!(
+                out.status.success(),
+                "balance failed: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let bj: Value = serde_json::from_slice(&out.stdout).unwrap();
+            bj["confirmed"]
+                .as_u64()
+                .unwrap_or_else(|| panic!("confirmed balance missing: {bj}"))
+        }
+    }
+
+    #[test]
+    fn test_rpc_lookahead_boundaries_and_sync() {
+        let rpc = RpcEnv::new();
+
+        // A fresh wallet per index, so each scan only sees its own funding.
+        let cases = [
+            ("lookahead_index_24", 24),
+            ("lookahead_index_25", 25),
+            ("lookahead_index_30", 30),
+            ("lookahead_index_99", 99),
+            ("lookahead_index_100", 100),
+        ];
+        let mut addresses = Vec::new();
+        for (name, index) in cases {
+            let ext = rpc.config_wallet(name);
+            addresses.push((name, RpcEnv::address_at(&ext, index)));
+        }
+
+        let node_addr = rpc
+            .env
+            .rpc_client()
+            .get_new_address(None, None)
+            .unwrap()
+            .assume_checked();
+        rpc.env.mine_blocks(101, Some(node_addr)).unwrap();
+        for (_, address) in &addresses {
+            rpc.env
+                .send(address, Amount::from_btc(0.5).unwrap())
+                .unwrap();
+        }
+        rpc.env.mine_blocks(3, None).unwrap();
+
+        // The default lookahead of 25 covers indexes 0..=24.
+        assert_eq!(rpc.full_scan("lookahead_index_24", None), FUNDED_SATS);
+        assert_eq!(rpc.full_scan("lookahead_index_25", None), 0);
+        assert_eq!(rpc.full_scan("lookahead_index_30", None), 0);
+
+        // A lookahead of 26 reaches index 25, and 100 reaches 30 and 99.
+        assert_eq!(rpc.full_scan("lookahead_index_25", Some(26)), FUNDED_SATS);
+        assert_eq!(rpc.full_scan("lookahead_index_30", Some(100)), FUNDED_SATS);
+        assert_eq!(rpc.full_scan("lookahead_index_99", Some(100)), FUNDED_SATS);
+
+        // The effective limit is lookahead - 1, so index 100 needs 101.
+        assert_eq!(rpc.full_scan("lookahead_index_100", Some(100)), 0);
+        assert_eq!(rpc.full_scan("lookahead_index_100", Some(101)), FUNDED_SATS);
+
+        // `sync` receives the same wallet-level flag.
+        let sync_wallet = "lookahead_sync";
+        let ext = rpc.config_wallet(sync_wallet);
+        let sync_address = RpcEnv::address_at(&ext, 30);
+        rpc.env
+            .send(&sync_address, Amount::from_btc(0.5).unwrap())
+            .unwrap();
+        rpc.env.mine_blocks(1, None).unwrap();
+
+        // A fresh wallet has not advanced its checkpoint yet, so `sync` walks
+        // from genesis and exercises the same wallet-level lookahead.
+        assert_eq!(rpc.sync(sync_wallet, Some(100)), FUNDED_SATS);
+
+        // `--scan-stop-gap` still fails for an RPC wallet, either because the
+        // flag is not compiled in or because the RPC backend rejects it.
+        let out = rpc.run(
+            "lookahead_index_24",
+            None,
+            "full_scan",
+            &["--scan-stop-gap", "100"],
+        );
+        assert!(
+            !out.status.success(),
+            "rpc full_scan should reject --scan-stop-gap"
+        );
+    }
+
+    #[cfg(feature = "repl")]
+    #[test]
+    fn test_rpc_repl_honours_the_lookahead() {
+        let rpc = RpcEnv::new();
+
+        // Two fresh wallets with different descriptors, both funded at index 30.
+        let default_wallet = "lookahead_repl_default";
+        let default_ext = rpc.config_wallet(default_wallet);
+        let default_address = RpcEnv::address_at(&default_ext, 30);
+
+        let wide_wallet = "lookahead_repl_wide";
+        let wide_ext = rpc.config_wallet(wide_wallet);
+        let wide_address = RpcEnv::address_at(&wide_ext, 30);
+
+        let node_addr = rpc
+            .env
+            .rpc_client()
+            .get_new_address(None, None)
+            .unwrap()
+            .assume_checked();
+        rpc.env.mine_blocks(101, Some(node_addr)).unwrap();
+        for address in [&default_address, &wide_address] {
+            rpc.env
+                .send(address, Amount::from_btc(0.5).unwrap())
+                .unwrap();
+        }
+        rpc.env.mine_blocks(3, None).unwrap();
+
+        // The default REPL session cannot see index 30.
+        let out = rpc.repl(
+            default_wallet,
+            None,
+            "wallet full_scan\nwallet balance\nexit\n",
+        );
+        assert!(
+            out.status.success(),
+            "default repl failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("\"confirmed\": 0"),
+            "default repl should not see index 30:\n{stdout}"
+        );
+
+        // The lookahead passed on the REPL command line reaches index 30.
+        let out = rpc.repl(
+            wide_wallet,
+            Some(100),
+            "wallet full_scan\nwallet balance\nexit\n",
+        );
+        assert!(
+            out.status.success(),
+            "lookahead repl failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains(&format!("\"confirmed\": {FUNDED_SATS}")),
+            "lookahead repl should see index 30:\n{stdout}"
+        );
+    }
+}

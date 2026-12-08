@@ -72,10 +72,11 @@ pub struct WalletRuntime {
     pub network: Network,
     pub home_dir: PathBuf,
     pub database_path: PathBuf,
+    pub lookahead: Option<u32>,
 }
 
 impl WalletRuntime {
-    pub fn load(home_dir: &Path, wallet_name: &str) -> Result<Self, Error> {
+    pub fn load(home_dir: &Path, wallet_name: &str, lookahead: Option<u32>) -> Result<Self, Error> {
         let (wallet_opts, network) = load_wallet_config(home_dir, wallet_name)?;
 
         let database_path = prepare_wallet_db_dir(home_dir, wallet_name)?;
@@ -86,6 +87,7 @@ impl WalletRuntime {
             network,
             home_dir: home_dir.to_path_buf(),
             database_path,
+            lookahead,
         })
     }
 
@@ -100,7 +102,12 @@ impl WalletRuntime {
         #[cfg(any(feature = "sqlite", feature = "redb"))]
         if require_db {
             let mut persister = self.create_persister()?;
-            let wallet = new_persisted_wallet(self.network, &mut persister, &self.wallet_opts)?;
+            let wallet = new_persisted_wallet(
+                self.network,
+                &mut persister,
+                &self.wallet_opts,
+                self.lookahead,
+            )?;
             return Ok(RuntimeWallet::Persisted(
                 Box::new(wallet),
                 Box::new(persister),
@@ -110,6 +117,7 @@ impl WalletRuntime {
         Ok(RuntimeWallet::Standard(Box::new(new_wallet(
             self.network,
             &self.wallet_opts,
+            self.lookahead,
         )?)))
     }
 
