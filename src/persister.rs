@@ -65,6 +65,7 @@ pub(crate) fn new_persisted_wallet<P>(
     network: Network,
     persister: &mut P,
     wallet_opts: &WalletOpts,
+    lookahead: Option<u32>,
 ) -> Result<PersistedWallet<P>, Error>
 where
     P: WalletPersister<Error = Error>,
@@ -76,6 +77,9 @@ where
         validate_descriptor_pair(&ext_descriptor, int_descriptor.as_deref(), network)?;
 
     let mut wallet_load_params = Wallet::load();
+    if let Some(lookahead) = lookahead {
+        wallet_load_params = wallet_load_params.lookahead(lookahead);
+    }
     wallet_load_params = if ext_is_multipath {
         // Load a wallet created from a two-path (BIP-389) descriptor.
         wallet_load_params.two_path_descriptor(ext_descriptor.clone())
@@ -102,6 +106,11 @@ where
                 Wallet::create_from_two_path_descriptor(ext_descriptor)
             } else {
                 Wallet::create_single(ext_descriptor)
+            };
+
+            let builder = match lookahead {
+                Some(lookahead) => builder.lookahead(lookahead),
+                None => builder,
             };
 
             builder
@@ -217,7 +226,11 @@ pub(crate) fn wallet_data_exists(
         || path_exists(&datadir.join("wallet.redb"))?)
 }
 
-pub(crate) fn new_wallet(network: Network, wallet_opts: &WalletOpts) -> Result<Wallet, Error> {
+pub(crate) fn new_wallet(
+    network: Network,
+    wallet_opts: &WalletOpts,
+    lookahead: Option<u32>,
+) -> Result<Wallet, Error> {
     let ext_descriptor = wallet_opts.ext_descriptor.clone();
     let int_descriptor = wallet_opts.int_descriptor.clone();
 
@@ -232,6 +245,57 @@ pub(crate) fn new_wallet(network: Network, wallet_opts: &WalletOpts) -> Result<W
         Wallet::create_single(ext_descriptor)
     };
 
+    let builder = match lookahead {
+        Some(lookahead) => builder.lookahead(lookahead),
+        None => builder,
+    };
+
     let wallet = builder.network(network).create_wallet_no_persist()?;
     Ok(wallet)
+}
+
+#[cfg(all(test, feature = "rpc", feature = "sqlite"))]
+mod lookahead_tests {
+    use super::*;
+    use clap::Parser;
+
+    const DESCRIPTOR: &str = "wpkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/0/*)";
+
+    #[derive(Parser)]
+    struct TestConfig {
+        #[command(flatten)]
+        wallet_opts: WalletOpts,
+    }
+
+    fn wallet_opts() -> WalletOpts {
+        TestConfig::try_parse_from([
+            "config",
+            "--ext-descriptor",
+            DESCRIPTOR,
+            "--client-type",
+            "rpc",
+            "--database-type",
+            "sqlite",
+            "--url",
+            "http://localhost:18443",
+        ])
+        .unwrap()
+        .wallet_opts
+    }
+
+    #[test]
+    fn new_wallet_applies_the_lookahead() {
+        let wallet = new_wallet(Network::Regtest, &wallet_opts(), Some(100)).unwrap();
+        assert_eq!(wallet.spk_index().lookahead(), 100);
+    }
+
+    #[test]
+    fn new_persisted_wallet_applies_the_lookahead() {
+        let mut persister =
+            Persister::Connection(bdk_wallet::rusqlite::Connection::open_in_memory().unwrap());
+        let wallet =
+            new_persisted_wallet(Network::Regtest, &mut persister, &wallet_opts(), Some(100))
+                .unwrap();
+        assert_eq!(wallet.spk_index().lookahead(), 100);
+    }
 }

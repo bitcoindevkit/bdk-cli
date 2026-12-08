@@ -109,6 +109,12 @@ pub enum CliSubCommand {
         /// Selects the wallet to use.
         #[arg(env = "WALLET_NAME", short = 'w', long = "wallet", required = true)]
         wallet: String,
+        /// Script pubkeys to watch beyond the last revealed address (default 25).
+        ///
+        /// Raise it when restoring a wallet that used higher indexes. Not saved in
+        /// the wallet database.
+        #[arg(long = "lookahead", value_parser = value_parser!(u32).range(1..))]
+        lookahead: Option<u32>,
 
         #[command(subcommand)]
         subcommand: WalletSubCommand,
@@ -137,6 +143,12 @@ pub enum CliSubCommand {
         /// Wallet name for this REPL session
         #[arg(env = "WALLET_NAME", short = 'w', long = "wallet", required = true)]
         wallet: String,
+        /// Script pubkeys to watch beyond the last revealed address (default 25).
+        ///
+        /// Raise it when restoring a wallet that used higher indexes. Not saved in
+        /// the wallet database.
+        #[arg(long = "lookahead", value_parser = value_parser!(u32).range(1..))]
+        lookahead: Option<u32>,
     },
 
     /// Output Descriptors operations.
@@ -550,6 +562,58 @@ pub enum ReplSubCommand {
     Descriptor(DescriptorCommand),
     /// Exit REPL loop.
     Exit,
+}
+
+#[cfg(test)]
+mod lookahead_tests {
+    use super::*;
+
+    #[test]
+    fn wallet_lookahead_parses_before_the_subcommand() {
+        let cli = CliOpts::try_parse_from([
+            "bdk-cli",
+            "wallet",
+            "-w",
+            "test",
+            "--lookahead",
+            "100",
+            "balance",
+        ])
+        .unwrap();
+
+        match cli.subcommand {
+            CliSubCommand::Wallet { lookahead, .. } => assert_eq!(lookahead, Some(100)),
+            _ => panic!("expected the wallet subcommand"),
+        }
+    }
+
+    #[test]
+    fn wallet_lookahead_must_be_positive() {
+        assert!(
+            CliOpts::try_parse_from([
+                "bdk-cli",
+                "wallet",
+                "-w",
+                "test",
+                "--lookahead",
+                "0",
+                "balance",
+            ])
+            .is_err()
+        );
+    }
+
+    #[cfg(feature = "repl")]
+    #[test]
+    fn repl_lookahead_parses_before_the_loop_starts() {
+        let cli = CliOpts::try_parse_from(["bdk-cli", "repl", "-w", "test", "--lookahead", "100"])
+            .unwrap();
+
+        match cli.subcommand {
+            CliSubCommand::Repl { lookahead, .. } => assert_eq!(lookahead, Some(100)),
+            _ => panic!("expected the repl subcommand"),
+        }
+    }
 }
 
 #[cfg(all(test, feature = "cbf"))]

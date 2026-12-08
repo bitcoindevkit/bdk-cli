@@ -57,6 +57,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
     match cli_opts.subcommand.clone() {
         CliSubCommand::Wallet {
             wallet: wallet_name,
+            lookahead,
             subcommand,
         } => match subcommand {
             #[cfg(any(
@@ -66,7 +67,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                 feature = "cbf"
             ))]
             WalletSubCommand::OnlineWalletSubCommand(cmd) => {
-                let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+                let runtime = WalletRuntime::load(&home_dir, &wallet_name, lookahead)?;
                 let mut wallet = runtime.build_wallet(true)?;
                 let client = runtime.build_client(&wallet)?;
                 {
@@ -83,7 +84,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             }
 
             WalletSubCommand::OfflineWalletSubCommand(cmd) => {
-                let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+                let runtime = WalletRuntime::load(&home_dir, &wallet_name, lookahead)?;
                 let mut wallet = runtime.build_wallet(command_requires_db(&cmd))?;
 
                 {
@@ -113,7 +114,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             }
             #[cfg(feature = "hwi")]
             WalletSubCommand::Hwi(cmd) => {
-                let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+                let runtime = WalletRuntime::load(&home_dir, &wallet_name, lookahead)?;
                 let mut wallet = runtime.build_wallet(false)?;
 
                 let mut ctx = AppContext::new_offline_wallet(runtime.home_dir.clone(), &mut wallet);
@@ -145,8 +146,9 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
         #[cfg(feature = "repl")]
         CliSubCommand::Repl {
             wallet: wallet_name,
+            lookahead,
         } => {
-            let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+            let runtime = WalletRuntime::load(&home_dir, &wallet_name, lookahead)?;
 
             let mut wallet = runtime.build_wallet(true)?;
 
