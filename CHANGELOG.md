@@ -28,6 +28,7 @@ page. See [DEVELOPMENT_CYCLE.md](DEVELOPMENT_CYCLE.md) for more details.
 - Changed `payjoin history` to return JSON instead of a rendered table
 - Fixed `wallet config --force` silently changing an existing wallet's network, which left the wallet unable to load; it is now rejected
 - Fixed transaction creation to reject addresses and silent payment codes from a different network instead of silently using them
+- Fixed REPL mode not persisting wallet changes, so a new session resumed from stale state (e.g. reusing already-handed-out addresses) and lost transactions, UTXO locks and scan results
 - Changed `receive_payjoin`, `send_payjoin`, `resume_payjoin`, `payjoin_history` and `resolve_dns_recipient` to print their JSON directly instead of as a string inside a `message` field; `resolve_dns_recipient` now leaves out `description`, `min_amount` and `max_amount` when they are not set
 
 ## [4.0.0]
