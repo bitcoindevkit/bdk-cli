@@ -577,6 +577,30 @@ mod test_offline {
     }
 
     #[test]
+    fn test_bump_fee_shrink_conflicts_with_utxos() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        // `--utxos` could add inputs that top up the shrunk output, so clap rejects
+        // the combination before any transaction is looked up.
+        let txid = "35aab0d0213f8996f9e236a28630319b93109754819e8abf48a0835708d33506";
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "bump_fee",
+            "--txid",
+            txid,
+            "--shrink",
+            "bcrt1qw508d6qejxtdg4y5r3zarvary0c5xw7kygt080",
+            "--utxos",
+            &format!("{txid}:0"),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("cannot be used with"));
+    }
+
+    #[test]
     fn test_create_tx_send_all_rejects_multiple_recipients() {
         let (cli, mut cmd_init) = setup_wallet_config();
         cmd_init.assert().success();

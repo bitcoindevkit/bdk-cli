@@ -3,7 +3,7 @@ mod test_online {
     use crate::common::{BdkCli, wait_for_electrum_tip};
     use assert_cmd::Command;
     use bdk_testenv::{TestEnv, bitcoincore_rpc::RpcApi};
-    use bdk_wallet::bitcoin::{Address, Amount, Network, Txid};
+    use bdk_wallet::bitcoin::{Address, Amount, Network, Psbt, Txid};
     use serde_json::Value;
     use std::str::FromStr;
     use std::time::Duration;
@@ -172,6 +172,17 @@ mod test_online {
         Txid::from_str(txid).expect("broadcast: invalid txid")
     }
 
+    /// Signs and broadcasts `psbt`, then syncs the wallet once electrs sees it.
+    fn sign_broadcast_and_sync(cli: &BdkCli, env: &TestEnv, psbt: &str) -> Txid {
+        let (signed, finalized) = cli_sign(cli, psbt);
+        assert!(finalized, "PSBT should be finalized after signing");
+        let txid = cli_broadcast(cli, &cli_extract_psbt(cli, &signed));
+        env.wait_until_electrum_sees_txid(txid, Duration::from_secs(10))
+            .expect("electrs did not see the broadcast tx");
+        cli_sync(cli);
+        txid
+    }
+
     #[test]
     fn test_funded_wallet_unspent_and_transactions() {
         let (cli, mut cmd_init, env) = setup_online_wallet();
@@ -235,6 +246,100 @@ mod test_online {
                 .iter()
                 .any(|o| o["value"].as_u64() == Some(50_000_000)),
             "funding tx should contain a 50,000,000 sat output to the wallet"
+        );
+    }
+
+    #[test]
+    fn test_bump_fee_shrink_rejects_address_from_wrong_network() {
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        fund_and_sync_wallet(&cli, &env);
+
+        let original = cli_create_tx(&cli, &format!("{RECIPIENT}:15000"));
+        let txid = sign_broadcast_and_sync(&cli, &env, &original);
+
+        // The testnet encoding of the recipient has the same script pubkey, so it
+        // matches the output to shrink; only the network check can reject it.
+        let recipient_spk = Address::from_str(RECIPIENT)
+            .unwrap()
+            .assume_checked()
+            .script_pubkey();
+        let testnet_recipient = Address::from_script(&recipient_spk, Network::Testnet)
+            .unwrap()
+            .to_string();
+        assert!(testnet_recipient.starts_with("tb1"));
+
+        let output = cli
+            .wallet_cmd(&[
+                "--wallet",
+                WALLET_NAME,
+                "bump_fee",
+                "--txid",
+                &txid.to_string(),
+                "--fee_rate",
+                "10.0",
+                "--shrink",
+                &testnet_recipient,
+            ])
+            .output()
+            .expect("failed to spawn `bump_fee`");
+        assert!(
+            !output.status.success(),
+            "bump_fee --shrink should fail for an address from another network"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("is not valid on regtest"),
+            "unexpected error message: {stderr}"
+        );
+    }
+
+    #[test]
+    fn test_bump_fee_shrink_rejects_address_paid_twice() {
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        fund_and_sync_wallet(&cli, &env);
+
+        // Two outputs to the same address: it is unclear which one to shrink.
+        let original = run_wallet_json(
+            &cli,
+            &[
+                "create_tx",
+                "--to",
+                &format!("{RECIPIENT}:15000"),
+                "--to",
+                &format!("{RECIPIENT}:20000"),
+                "--fee_rate",
+                "1.0",
+            ],
+        )["psbt"]
+            .as_str()
+            .expect("create_tx: missing 'psbt' field")
+            .to_string();
+        let txid = sign_broadcast_and_sync(&cli, &env, &original);
+
+        let output = cli
+            .wallet_cmd(&[
+                "--wallet",
+                WALLET_NAME,
+                "bump_fee",
+                "--txid",
+                &txid.to_string(),
+                "--fee_rate",
+                "10.0",
+                "--shrink",
+                RECIPIENT,
+            ])
+            .output()
+            .expect("failed to spawn `bump_fee`");
+        assert!(
+            !output.status.success(),
+            "bump_fee --shrink should fail for an address paid by two outputs"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("must match exactly one output") && stderr.contains("found 2"),
+            "unexpected error message: {stderr}"
         );
     }
 
@@ -455,6 +560,167 @@ mod test_online {
             final_balance < 50_000_000,
             "balance should reflect exactly one confirmed spend after RBF, got {final_balance}"
         );
+    }
+
+    #[test]
+    fn test_bump_fee_shrink_reduces_recipient_output() {
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        fund_and_sync_wallet(&cli, &env);
+
+        let recipient_spk = Address::from_str(RECIPIENT)
+            .unwrap()
+            .assume_checked()
+            .script_pubkey();
+
+        // A transaction with a change output.
+        let original = run_wallet_json(
+            &cli,
+            &[
+                "create_tx",
+                "--to",
+                &format!("{RECIPIENT}:15000"),
+                "--fee_rate",
+                "1.0",
+            ],
+        )["psbt"]
+            .as_str()
+            .expect("create_tx: missing 'psbt' field")
+            .to_string();
+        let original_psbt = Psbt::from_str(&original).unwrap();
+        let original_fee = original_psbt.fee().unwrap();
+        let change = original_psbt
+            .unsigned_tx
+            .output
+            .iter()
+            .find(|txout| txout.script_pubkey != recipient_spk)
+            .expect("original tx should have a change output")
+            .clone();
+        let txid = sign_broadcast_and_sync(&cli, &env, &original);
+
+        // An address the transaction does not pay is rejected.
+        let other = env
+            .rpc_client()
+            .get_new_address(None, None)
+            .unwrap()
+            .assume_checked()
+            .to_string();
+        let output = cli
+            .wallet_cmd(&[
+                "--wallet",
+                WALLET_NAME,
+                "bump_fee",
+                "--txid",
+                &txid.to_string(),
+                "--fee_rate",
+                "10.0",
+                "--shrink",
+                &other,
+            ])
+            .output()
+            .expect("failed to spawn `bump_fee`");
+        assert!(
+            !output.status.success(),
+            "bump_fee --shrink should fail for an address the tx does not pay"
+        );
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("must match exactly one output"),
+            "unexpected error message: {stderr}"
+        );
+
+        // Shrinking the recipient takes the extra fee from its output and leaves the change alone.
+        let bumped = run_wallet_json(
+            &cli,
+            &[
+                "bump_fee",
+                "--txid",
+                &txid.to_string(),
+                "--fee_rate",
+                "10.0",
+                "--shrink",
+                RECIPIENT,
+            ],
+        )["psbt"]
+            .as_str()
+            .expect("bump_fee: missing 'psbt' field")
+            .to_string();
+        let bumped_psbt = Psbt::from_str(&bumped).unwrap();
+        let fee_increase = bumped_psbt.fee().unwrap() - original_fee;
+        assert!(fee_increase > Amount::ZERO);
+
+        let outputs = &bumped_psbt.unsigned_tx.output;
+        assert_eq!(outputs.len(), 2, "bumped tx should keep two outputs");
+        let recipient_value = outputs
+            .iter()
+            .find(|txout| txout.script_pubkey == recipient_spk)
+            .expect("bumped tx should still pay the recipient")
+            .value;
+        assert_eq!(recipient_value, Amount::from_sat(15000) - fee_increase);
+        assert!(
+            outputs.contains(&change),
+            "change output should be unchanged"
+        );
+
+        let bumped_txid = sign_broadcast_and_sync(&cli, &env, &bumped);
+        assert_ne!(txid, bumped_txid);
+    }
+
+    #[test]
+    fn test_bump_fee_shrink_send_all() {
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        fund_and_sync_wallet(&cli, &env);
+
+        // A send-all transaction has no change output to take the extra fee from.
+        let original = run_wallet_json(
+            &cli,
+            &[
+                "create_tx",
+                "--send_all",
+                "--to",
+                &format!("{RECIPIENT}:0"),
+                "--fee_rate",
+                "1.0",
+            ],
+        )["psbt"]
+            .as_str()
+            .expect("create_tx: missing 'psbt' field")
+            .to_string();
+        let original_psbt = Psbt::from_str(&original).unwrap();
+        let original_fee = original_psbt.fee().unwrap();
+        let original_value = original_psbt.unsigned_tx.output[0].value;
+        let txid = sign_broadcast_and_sync(&cli, &env, &original);
+
+        let bumped = run_wallet_json(
+            &cli,
+            &[
+                "bump_fee",
+                "--txid",
+                &txid.to_string(),
+                "--fee_rate",
+                "10.0",
+                "--shrink",
+                RECIPIENT,
+            ],
+        )["psbt"]
+            .as_str()
+            .expect("bump_fee: missing 'psbt' field")
+            .to_string();
+        let bumped_psbt = Psbt::from_str(&bumped).unwrap();
+        let fee_increase = bumped_psbt.fee().unwrap() - original_fee;
+        assert!(fee_increase > Amount::ZERO);
+
+        let outputs = &bumped_psbt.unsigned_tx.output;
+        assert_eq!(
+            outputs.len(),
+            1,
+            "bumped send-all tx should have one output"
+        );
+        assert_eq!(outputs[0].value, original_value - fee_increase);
+
+        let bumped_txid = sign_broadcast_and_sync(&cli, &env, &bumped);
+        assert_ne!(txid, bumped_txid);
     }
 
     #[test]
