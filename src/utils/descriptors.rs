@@ -19,7 +19,7 @@ use bdk_wallet::{
 use clap::ValueEnum;
 use std::{str::FromStr, sync::Arc};
 
-use bdk_wallet::keys::DescriptorPublicKey;
+use bdk_wallet::keys::{DescriptorPublicKey, DescriptorSecretKey};
 use bdk_wallet::{
     KeychainKind,
     bip39::{Language, Mnemonic},
@@ -85,10 +85,14 @@ fn generate_private_descriptors(
     let xprv: Xpriv = key.parse()?;
     let fingerprint = xprv.fingerprint(&secp);
 
+    if desc_type.eq_ignore_ascii_case("wsh") {
+        return generate_wsh_private_descriptors(&xprv, network);
+    }
+
     let (external_desc, external_keymap, _) = match desc_type.to_lowercase().as_str() {
         "pkh" => Bip44(xprv, KeychainKind::External).build(network)?,
         "sh" => Bip49(xprv, KeychainKind::External).build(network)?,
-        "wpkh" | "wsh" => Bip84(xprv, KeychainKind::External).build(network)?,
+        "wpkh" => Bip84(xprv, KeychainKind::External).build(network)?,
         "tr" => Bip86(xprv, KeychainKind::External).build(network)?,
         _ => {
             return Err(Error::Generic(format!(
@@ -100,7 +104,7 @@ fn generate_private_descriptors(
     let (internal_desc, internal_keymap, _) = match desc_type.to_lowercase().as_str() {
         "pkh" => Bip44(xprv, KeychainKind::Internal).build(network)?,
         "sh" => Bip49(xprv, KeychainKind::Internal).build(network)?,
-        "wpkh" | "wsh" => Bip84(xprv, KeychainKind::Internal).build(network)?,
+        "wpkh" => Bip84(xprv, KeychainKind::Internal).build(network)?,
         "tr" => Bip86(xprv, KeychainKind::Internal).build(network)?,
         _ => {
             return Err(Error::Generic(format!(
@@ -115,6 +119,46 @@ fn generate_private_descriptors(
     Ok(KeychainDescriptors {
         external: external_desc,
         internal: internal_desc,
+        keymap,
+        fingerprint,
+    })
+}
+
+/// Generate `wsh(pk(..))` descriptors from a private key.
+///
+/// There is no BIP template for a bare `wsh` script, so the keys are built here using the same
+/// `m/84'/coin'/0'` account path as the public-key flow.
+fn generate_wsh_private_descriptors(
+    xprv: &Xpriv,
+    network: NetworkKind,
+) -> Result<KeychainDescriptors, Error> {
+    let secp = Secp256k1::new();
+    let fingerprint = xprv.fingerprint(&secp);
+    let coin_type = match network {
+        NetworkKind::Main => 0u32,
+        _ => 1u32,
+    };
+    let account_path = DerivationPath::from_str(&format!("m/84h/{coin_type}h/0h"))?;
+    let account_xprv = xprv.derive_priv(&secp, &account_path)?;
+
+    let mut keymap = KeyMap::new();
+    let mut build = |branch: &str| -> Result<Descriptor<DescriptorPublicKey>, Error> {
+        let secret_key = DescriptorSecretKey::XPrv(DescriptorXKey {
+            origin: Some((fingerprint, account_path.clone())),
+            xkey: account_xprv,
+            derivation_path: DerivationPath::from_str(branch)?,
+            wildcard: Wildcard::Unhardened,
+        });
+        let public_key = secret_key.to_public(&secp)?;
+        keymap.insert(public_key.clone(), secret_key);
+        build_public_descriptor("wsh", public_key)
+    };
+    let external = build("0")?;
+    let internal = build("1")?;
+
+    Ok(KeychainDescriptors {
+        external,
+        internal,
         keymap,
         fingerprint,
     })
@@ -461,5 +505,75 @@ mod multipath_tests {
         assert_eq!(T::from_derivation_path(&p("m/48'/1'/0'/2'")), None);
         // BIP-43: an unhardened purpose is not a standard path.
         assert_eq!(T::from_derivation_path(&p("m/84/1/0")), None);
+    }
+}
+
+#[cfg(test)]
+mod generate_tests {
+    use super::*;
+
+    const MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+
+    fn script_prefix(desc: &Descriptor<DescriptorPublicKey>) -> String {
+        desc.to_string().split('(').next().unwrap().to_string()
+    }
+
+    #[test]
+    fn mnemonic_wsh_generates_wsh_descriptors() {
+        let d = generate_descriptor_from_mnemonic(MNEMONIC, NetworkKind::Test, "wsh").unwrap();
+        assert_eq!(script_prefix(&d.external), "wsh");
+        assert_eq!(script_prefix(&d.internal), "wsh");
+        assert!(d.external.to_string().contains("/84'/1'/0']"));
+        assert!(d.external.to_string().contains("/0/*"));
+        assert!(d.internal.to_string().contains("/1/*"));
+    }
+
+    #[test]
+    fn mnemonic_wsh_keymap_holds_both_secret_keys() {
+        let d = generate_descriptor_from_mnemonic(MNEMONIC, NetworkKind::Test, "wsh").unwrap();
+        assert_eq!(d.keymap.len(), 2);
+    }
+
+    #[test]
+    fn mnemonic_wpkh_still_generates_wpkh_descriptors() {
+        let d = generate_descriptor_from_mnemonic(MNEMONIC, NetworkKind::Test, "wpkh").unwrap();
+        assert_eq!(script_prefix(&d.external), "wpkh");
+        assert_eq!(script_prefix(&d.internal), "wpkh");
+    }
+
+    #[test]
+    fn wsh_private_matches_wsh_public_for_the_same_account() {
+        let secp = Secp256k1::new();
+        let mnemonic = Mnemonic::parse_in(Language::English, MNEMONIC).unwrap();
+        let xprv = Xpriv::new_master(NetworkKind::Test, &mnemonic.to_seed("")).unwrap();
+        let path = DerivationPath::from_str("m/84h/1h/0h").unwrap();
+        let account_xpub = Xpub::from_priv(&secp, &xprv.derive_priv(&secp, &path).unwrap());
+
+        let private = generate_descriptors("wsh", &xprv.to_string(), NetworkKind::Test).unwrap();
+        let public = generate_public_descriptors("wsh", &account_xpub.to_string(), &path).unwrap();
+
+        // The public flow labels the origin with the account key's own fingerprint, so only
+        // compare the part after the origin fingerprint and before the checksum.
+        let tail = |d: &Descriptor<DescriptorPublicKey>| {
+            let s = d.to_string();
+            let start = s.find('/').unwrap();
+            let end = s.find('#').unwrap();
+            s[start..end].to_string()
+        };
+        assert_eq!(tail(&private.external), tail(&public.external));
+        assert_eq!(tail(&private.internal), tail(&public.internal));
+    }
+
+    #[test]
+    fn wsh_descriptors_round_trip_through_the_parser() {
+        let d = generate_descriptor_from_mnemonic(MNEMONIC, NetworkKind::Test, "wsh").unwrap();
+        let s = d.external.to_string();
+        assert!(Descriptor::<DescriptorPublicKey>::from_str(&s).is_ok());
+    }
+
+    #[test]
+    fn generated_mnemonic_with_wsh_is_wsh() {
+        let (_, d) = generate_descriptor_with_mnemonic(NetworkKind::Test, "wsh").unwrap();
+        assert_eq!(script_prefix(&d.external), "wsh");
     }
 }
