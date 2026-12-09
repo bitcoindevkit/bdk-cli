@@ -19,7 +19,7 @@ mod persister;
 mod utils;
 
 use bdk_wallet::bitcoin::Network;
-use log::{debug, warn};
+use log::debug;
 
 use crate::commands::{CliOpts, CliSubCommand, WalletSubCommand};
 use crate::error::BDKCliError as Error;
@@ -36,23 +36,33 @@ async fn main() {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let cli_opts: CliOpts = CliOpts::parse();
 
-    let network = &cli_opts.network;
-    debug!("network: {network:?}");
-    if network == &Network::Bitcoin {
-        warn!(
-            "This is experimental software and not currently recommended for use on Bitcoin mainnet, proceed with caution."
-        )
-    }
-
     if let Err(e) = run(cli_opts).await {
         eprintln!("Error: {}", e);
         std::process::exit(1);
     }
 }
 
+fn warn_if_mainnet(network: Network) {
+    debug!("network: {network:?}");
+    if network == Network::Bitcoin {
+        eprintln!(
+            "WARNING: This is experimental software and not currently recommended for use on Bitcoin mainnet, proceed with caution."
+        );
+    }
+}
+
 async fn run(cli_opts: CliOpts) -> Result<(), Error> {
     let datadir = cli_opts.datadir.clone();
     let home_dir = prepare_home_dir(datadir)?;
+
+    match &cli_opts.subcommand {
+        CliSubCommand::Wallet { .. }
+        | CliSubCommand::Wallets { .. }
+        | CliSubCommand::Completions { .. } => {}
+        #[cfg(feature = "repl")]
+        CliSubCommand::Repl { .. } => {}
+        _ => warn_if_mainnet(cli_opts.network),
+    }
 
     match cli_opts.subcommand.clone() {
         CliSubCommand::Wallet {
@@ -67,6 +77,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             ))]
             WalletSubCommand::OnlineWalletSubCommand(cmd) => {
                 let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+                warn_if_mainnet(runtime.network);
                 let mut wallet = runtime.build_wallet(true)?;
                 let client = runtime.build_client(&wallet)?;
                 {
@@ -84,6 +95,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
 
             WalletSubCommand::OfflineWalletSubCommand(cmd) => {
                 let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+                warn_if_mainnet(runtime.network);
                 let mut wallet = runtime.build_wallet(command_requires_db(&cmd))?;
 
                 {
@@ -114,6 +126,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             #[cfg(feature = "hwi")]
             WalletSubCommand::Hwi(cmd) => {
                 let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+                warn_if_mainnet(runtime.network);
                 let mut wallet = runtime.build_wallet(false)?;
 
                 let mut ctx = AppContext::new_offline_wallet(runtime.home_dir.clone(), &mut wallet);
@@ -147,6 +160,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             wallet: wallet_name,
         } => {
             let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
+            warn_if_mainnet(runtime.network);
 
             let mut wallet = runtime.build_wallet(true)?;
 
