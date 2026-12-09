@@ -31,10 +31,6 @@ pub struct SaveConfigCommand {
 
 impl AppCommand<AppContext<Init>> for SaveConfigCommand {
     fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
-        if ctx.network == Network::Bitcoin {
-            eprintln!("WARNING: Configuring for Bitcoin MAINNET. Experimental software!");
-        }
-
         let wallet_name = match &self.wallet_opts.wallet {
             Some(wallet) => wallet,
             None => return Err(Error::Generic("wallet is required".to_owned())),
@@ -80,6 +76,12 @@ impl AppCommand<AppContext<Init>> for SaveConfigCommand {
                 "Wallet '{wallet_name}' is configured for network '{}', and --force cannot change it to '{}'.",
                 existing.network, ctx.network
             )));
+        }
+
+        // Warn only once the command is past every validation that can fail, so a rejected
+        // `config` does not leave the mainnet warning behind on its own.
+        if ctx.network == Network::Bitcoin {
+            eprintln!("WARNING: Configuring for Bitcoin MAINNET. Experimental software!");
         }
 
         #[cfg(any(

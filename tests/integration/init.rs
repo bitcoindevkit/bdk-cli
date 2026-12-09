@@ -193,7 +193,7 @@ mod test_wallets {
         let temp_dir = TempDir::new().unwrap();
         let cli = BdkCli::new("bitcoin", Some(temp_dir.path().to_path_buf()));
 
-        cli.cmd("wallets", &["list"])
+        cli.key_cmd(&["generate"])
             .env_remove("RUST_LOG")
             .assert()
             .stderr(predicate::str::contains(
@@ -202,14 +202,14 @@ mod test_wallets {
     }
 
     #[test]
-    fn test_mainnet_warning_hidden_with_rust_log_error() {
+    fn test_mainnet_warning_not_silenced_by_rust_log_error() {
         let temp_dir = TempDir::new().unwrap();
         let cli = BdkCli::new("bitcoin", Some(temp_dir.path().to_path_buf()));
 
-        cli.cmd("wallets", &["list"])
+        cli.key_cmd(&["generate"])
             .env("RUST_LOG", "error")
             .assert()
-            .stderr(predicate::str::contains("not currently recommended").not());
+            .stderr(predicate::str::contains("not currently recommended"));
     }
 
     #[cfg(feature = "rpc")]
