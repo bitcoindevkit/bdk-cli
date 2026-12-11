@@ -663,6 +663,32 @@ mod repl_tests {
             "no exit acknowledgement:\n{stdout}"
         );
     }
+
+    // No device is connected in tests, so reaching device enumeration and
+    // failing there proves the command is dispatched instead of rejected.
+    #[cfg(feature = "hwi")]
+    #[test]
+    fn test_repl_dispatches_wallet_hwi() {
+        let (cli, _temp) = setup_repl_wallet();
+
+        let output = cli
+            .build_base_cmd()
+            .args(["repl", "--wallet", WALLET_NAME])
+            .write_stdin("wallet hwi address --index 0\nexit\n")
+            .output()
+            .expect("failed to run repl");
+
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stdout.contains("not available in REPL mode"),
+            "hwi was rejected in REPL mode:\n{stdout}"
+        );
+        assert!(
+            stderr.contains("No hardware wallet detected"),
+            "expected a device error, got stdout:\n{stdout}\nstderr:\n{stderr}"
+        );
+    }
 }
 
 #[cfg(all(

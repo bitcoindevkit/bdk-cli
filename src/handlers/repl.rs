@@ -37,7 +37,8 @@ pub(crate) async fn respond(
         feature = "electrum",
         feature = "esplora",
         feature = "rpc",
-        feature = "cbf"
+        feature = "cbf",
+        feature = "hwi"
     ))]
     wallet_name: &str,
 ) -> Result<bool, String> {
@@ -86,8 +87,12 @@ pub(crate) async fn respond(
                 Some(())
             }
             #[cfg(feature = "hwi")]
-            WalletSubCommand::Hwi(_) => {
-                writeln!(std::io::stdout(), "hwi is not available in REPL mode")
+            WalletSubCommand::Hwi(cmd) => {
+                let mut ctx = AppContext::new_offline_wallet(datadir, wallet);
+                cmd.run(&mut ctx, wallet_name)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .write_out(std::io::stdout())
                     .map_err(|e| e.to_string())?;
                 Some(())
             }

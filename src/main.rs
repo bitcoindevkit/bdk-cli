@@ -187,7 +187,8 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                         feature = "electrum",
                         feature = "esplora",
                         feature = "rpc",
-                        feature = "cbf"
+                        feature = "cbf",
+                        feature = "hwi"
                     ))]
                     &wallet_name,
                 )
