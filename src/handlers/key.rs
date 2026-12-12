@@ -89,7 +89,7 @@ impl AppCommand<AppContext<Init>> for GenerateKeyCommand {
 #[derive(Parser, Debug, Clone, PartialEq, Eq)]
 pub struct DeriveKeyCommand {
     /// Extended private key to derive from.
-    #[arg(env = "XPRV", short = 'x', long = "xprv")]
+    #[arg(env = "XPRV", hide_env_values = true, short = 'x', long = "xprv")]
     xprv: Xpriv,
     /// Path to use to derive extended public key from extended private key.
     #[arg(env = "DERIVATION_PATH", short = 'p', long = "derivation_path")]

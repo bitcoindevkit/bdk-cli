@@ -266,11 +266,17 @@ pub struct WalletOpts {
     pub wallet: Option<String>,
     /// A single external descriptor, or a BIP-389 multipath descriptor.
     /// Sets the descriptor to use for the external addresses.
-    #[arg(env = "EXT_DESCRIPTOR", short = 'e', long, required = true)]
+    #[arg(
+        env = "EXT_DESCRIPTOR",
+        hide_env_values = true,
+        short = 'e',
+        long,
+        required = true
+    )]
     pub ext_descriptor: String,
     /// Optional internal/change descriptor. Omit when `ext_descriptor` is a
     /// multipath descriptor. Sets the descriptor to use for internal/change addresses.
-    #[arg(env = "INT_DESCRIPTOR", short = 'i', long)]
+    #[arg(env = "INT_DESCRIPTOR", hide_env_values = true, short = 'i', long)]
     pub int_descriptor: Option<String>,
     #[cfg(any(
         feature = "electrum",
@@ -304,6 +310,7 @@ pub struct WalletOpts {
     /// Sets the rpc basic authentication.
     #[arg(
         env = "RPC_BASIC_AUTH",
+        hide_env_values = true,
         short = 'a',
         long,
         value_parser = parse_proxy_auth,
@@ -389,7 +396,7 @@ pub struct ProxyOpts {
 
     /// Sets the SOCKS5 proxy credential.
     #[cfg(any(feature = "electrum", feature = "esplora"))]
-    #[arg(env = "PROXY_USER_PASSWD", long="proxy_auth", value_parser = parse_proxy_auth)]
+    #[arg(env = "PROXY_USER_PASSWD", hide_env_values = true, long="proxy_auth", value_parser = parse_proxy_auth)]
     pub proxy_auth: Option<(String, String)>,
 
     /// Sets the SOCKS5 proxy retries for the blockchain client.
@@ -613,5 +620,56 @@ mod cbf_proxy_tests {
         let mut opts = proxy_opts("127.0.0.1:9050");
         opts.proxy = None;
         assert_eq!(opts.socket_addr().unwrap(), None);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CliOpts;
+    use clap::{Command, CommandFactory};
+
+    // Env vars whose values are secrets.
+    const SECRET_ENVS: &[&str] = &[
+        "MNEMONIC",
+        "PASSPHRASE",
+        "XPRV",
+        "EXT_DESCRIPTOR",
+        "INT_DESCRIPTOR",
+        "RPC_BASIC_AUTH",
+        "PROXY_USER_PASSWD",
+    ];
+
+    fn check(cmd: &Command, seen: &mut Vec<String>) {
+        for arg in cmd.get_arguments() {
+            let Some(env) = arg.get_env().and_then(|e| e.to_str()) else {
+                continue;
+            };
+            if SECRET_ENVS.contains(&env) {
+                assert!(
+                    arg.is_hide_env_values_set(),
+                    "`{}` must not show {env} in --help",
+                    cmd.get_name()
+                );
+                seen.push(env.to_string());
+            }
+        }
+        for sub in cmd.get_subcommands() {
+            check(sub, seen);
+        }
+    }
+
+    #[test]
+    fn secret_env_values_are_hidden_in_help() {
+        let mut seen = Vec::new();
+        check(&CliOpts::command(), &mut seen);
+        for env in [
+            "MNEMONIC",
+            "PASSPHRASE",
+            "XPRV",
+            "EXT_DESCRIPTOR",
+            "INT_DESCRIPTOR",
+        ] {
+            assert!(seen.iter().any(|s| s == env), "{env} not found");
+        }
     }
 }
