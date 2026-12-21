@@ -68,11 +68,13 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             WalletSubCommand::OnlineWalletSubCommand(cmd) => {
                 let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
                 let mut wallet = runtime.build_wallet(true)?;
+                let signers = runtime.build_signers()?;
                 let client = runtime.build_client(&wallet)?;
                 {
                     let mut ctx = AppContext::new_online_wallet(
                         runtime.home_dir.clone(),
                         &mut wallet,
+                        &signers,
                         &client,
                         runtime.wallet_name.clone(),
                     );
@@ -85,10 +87,14 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             WalletSubCommand::OfflineWalletSubCommand(cmd) => {
                 let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
                 let mut wallet = runtime.build_wallet(command_requires_db(&cmd))?;
+                let signers = runtime.build_signers()?;
 
                 {
-                    let mut ctx =
-                        AppContext::new_offline_wallet(runtime.home_dir.clone(), &mut wallet);
+                    let mut ctx = AppContext::new_offline_wallet(
+                        runtime.home_dir.clone(),
+                        &mut wallet,
+                        &signers,
+                    );
 
                     match cmd {
                         #[cfg(feature = "dns_payment")]
@@ -115,8 +121,10 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             WalletSubCommand::Hwi(cmd) => {
                 let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
                 let mut wallet = runtime.build_wallet(false)?;
+                let signers = runtime.build_signers()?;
 
-                let mut ctx = AppContext::new_offline_wallet(runtime.home_dir.clone(), &mut wallet);
+                let mut ctx =
+                    AppContext::new_offline_wallet(runtime.home_dir.clone(), &mut wallet, &signers);
 
                 cmd.run(&mut ctx, &wallet_name)
                     .await?
@@ -149,6 +157,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             let runtime = WalletRuntime::load(&home_dir, &wallet_name)?;
 
             let mut wallet = runtime.build_wallet(true)?;
+            let signers = runtime.build_signers()?;
 
             #[cfg(any(
                 feature = "electrum",
@@ -174,6 +183,7 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                 let should_exit = crate::handlers::repl::respond(
                     runtime.network,
                     &mut wallet,
+                    &signers,
                     #[cfg(any(
                         feature = "electrum",
                         feature = "esplora",

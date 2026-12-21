@@ -11,6 +11,9 @@ use bdk_wallet::bitcoin::base64::{Engine, prelude::BASE64_STANDARD};
 use bdk_wallet::bitcoin::consensus::encode::serialize_hex;
 use bdk_wallet::bitcoin::script::PushBytesBuf;
 use bdk_wallet::bitcoin::{Address, Amount, FeeRate, OutPoint, Psbt, Sequence, Txid};
+use bdk_wallet::descriptor::ExtractPolicy;
+use bdk_wallet::descriptor::policy::{BuildSatisfaction, Condition};
+use bdk_wallet::signer::SignersContainer;
 use bdk_wallet::{KeychainKind, SignOptions};
 use clap::Parser;
 use serde_json::{Value, json};
@@ -250,6 +253,31 @@ pub struct CreateTxCommand {
 impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateTxCommand {
     fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let network = ctx.state.wallet.network();
+        let mut condition = Condition::default();
+        for (keychain, descriptor) in ctx.state.wallet.keychains() {
+            let policy = descriptor
+                .extract_policy(
+                    &SignersContainer::default(),
+                    BuildSatisfaction::None,
+                    ctx.state.wallet.secp_ctx(),
+                )?
+                .expect("wallet descriptors must have a policy");
+
+            let policy_path = match keychain {
+                KeychainKind::External => self.external_policy.as_deref(),
+                KeychainKind::Internal => self.internal_policy.as_deref(),
+            }
+            .map(serde_json::from_str::<BTreeMap<String, Vec<usize>>>)
+            .transpose()?
+            .unwrap_or_default();
+
+            let policy_condition = policy
+                .get_condition(&policy_path)
+                .map_err(|e| Error::Generic(e.to_string()))?;
+            condition = condition
+                .merge(&policy_condition)
+                .map_err(|e| Error::Generic(e.to_string()))?;
+        }
         let mut tx_builder = ctx.state.wallet.build_tx();
 
         if self.send_all {
@@ -300,19 +328,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateTxCommand {
             tx_builder.add_data(data);
         }
 
-        let policies = vec![
-            self.external_policy
-                .clone()
-                .map(|p| (p, KeychainKind::External)),
-            self.internal_policy
-                .clone()
-                .map(|p| (p, KeychainKind::Internal)),
-        ];
-
-        for (policy, keychain) in policies.into_iter().flatten() {
-            let policy = serde_json::from_str::<BTreeMap<String, Vec<usize>>>(&policy)?;
-            tx_builder.policy_path(policy, keychain);
-        }
+        tx_builder.set_condition(condition);
 
         let psbt = tx_builder.finish()?;
 
@@ -378,6 +394,31 @@ pub struct CreateSpTxCommand {
 impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
     fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
         let network = ctx.state.wallet.network();
+        let mut condition = Condition::default();
+        for (keychain, descriptor) in ctx.state.wallet.keychains() {
+            let policy = descriptor
+                .extract_policy(
+                    &SignersContainer::default(),
+                    BuildSatisfaction::None,
+                    ctx.state.wallet.secp_ctx(),
+                )?
+                .expect("wallet descriptors must have a policy");
+
+            let policy_path = match keychain {
+                KeychainKind::External => self.external_policy.as_deref(),
+                KeychainKind::Internal => self.internal_policy.as_deref(),
+            }
+            .map(serde_json::from_str::<BTreeMap<String, Vec<usize>>>)
+            .transpose()?
+            .unwrap_or_default();
+
+            let policy_condition = policy
+                .get_condition(&policy_path)
+                .map_err(|e| Error::Generic(e.to_string()))?;
+            condition = condition
+                .merge(&policy_condition)
+                .map_err(|e| Error::Generic(e.to_string()))?;
+        }
         let mut tx_builder = ctx.state.wallet.build_tx();
 
         let sp_recipients: Vec<SilentPaymentCode> = self
@@ -465,19 +506,7 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
             tx_builder.add_data(data);
         }
 
-        let policies = vec![
-            self.external_policy
-                .as_ref()
-                .map(|p| (p, KeychainKind::External)),
-            self.internal_policy
-                .as_ref()
-                .map(|p| (p, KeychainKind::Internal)),
-        ];
-
-        for (policy, keychain) in policies.into_iter().flatten() {
-            let policy = serde_json::from_str::<BTreeMap<String, Vec<usize>>>(policy)?;
-            tx_builder.policy_path(policy, keychain);
-        }
+        tx_builder.set_condition(condition);
 
         let mut psbt = tx_builder.finish()?;
 
@@ -485,7 +514,9 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
 
         let unsigned_psbt = psbt.clone();
 
-        let finalized = ctx.state.wallet.sign(&mut psbt, SignOptions::default())?;
+        let wallet = &ctx.state.wallet;
+        ctx.state.signers.sign_psbt(wallet, &mut psbt)?;
+        let finalized = wallet.finalize_psbt(&mut psbt, SignOptions::default())?;
 
         if !finalized {
             return Err(Error::Generic(
@@ -501,16 +532,8 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
         }
 
         let secp = Secp256k1::new();
-        let mut external_signers = ctx
-            .state
-            .wallet
-            .get_signers(KeychainKind::External)
-            .as_key_map(&secp);
-        let internal_signers = ctx
-            .state
-            .wallet
-            .get_signers(KeychainKind::Internal)
-            .as_key_map(&secp);
+        let mut external_signers = ctx.state.signers.external.clone();
+        let internal_signers = ctx.state.signers.internal.clone();
         external_signers.extend(internal_signers);
 
         let external_signer = external_signers
@@ -548,7 +571,8 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
             psbt_input.final_script_witness = None;
         }
 
-        let _resigned = ctx.state.wallet.sign(&mut psbt, SignOptions::default())?;
+        ctx.state.signers.sign_psbt(wallet, &mut psbt)?;
+        let _resigned = wallet.finalize_psbt(&mut psbt, SignOptions::default())?;
 
         let raw_tx = psbt.extract_tx()?;
 
@@ -626,9 +650,14 @@ pub struct PoliciesCommand;
 
 impl AppCommand<AppContext<OfflineOperations<'_>>> for PoliciesCommand {
     fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
-        let wallet = &mut ctx.state.wallet;
-        let external_policy = wallet.policies(KeychainKind::External)?;
-        let internal_policy = wallet.policies(KeychainKind::Internal)?;
+        let wallet = &ctx.state.wallet;
+        let signers = SignersContainer::default();
+        let external_policy = wallet
+            .public_descriptor(KeychainKind::External)
+            .extract_policy(&signers, BuildSatisfaction::None, wallet.secp_ctx())?;
+        let internal_policy = wallet
+            .public_descriptor(KeychainKind::Internal)
+            .extract_policy(&signers, BuildSatisfaction::None, wallet.secp_ctx())?;
 
         Ok(json!({ "external": external_policy, "internal": internal_policy }))
     }
@@ -673,7 +702,8 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for SignCommand {
             trust_witness_utxo: self.trust_witness_utxo.unwrap_or(false),
             ..Default::default()
         };
-        let finalized = wallet.sign(&mut psbt, signopt)?;
+        ctx.state.signers.sign_psbt(wallet, &mut psbt)?;
+        let finalized = wallet.finalize_psbt(&mut psbt, signopt)?;
         Ok(json!({ "psbt": psbt.to_string(), "is_finalized": finalized }))
     }
 }

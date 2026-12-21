@@ -25,7 +25,7 @@ pub mod repl;
 use crate::client::BlockchainClient;
 use std::path::PathBuf;
 
-use crate::error::BDKCliError as Error;
+use crate::{error::BDKCliError as Error, persister::WalletSigners};
 use bdk_wallet::{Wallet, bitcoin::Network};
 use serde_json::Value;
 
@@ -36,6 +36,7 @@ pub struct Init;
 /// Requires only a wallet.
 pub struct OfflineOperations<'a> {
     pub wallet: &'a mut Wallet,
+    pub signers: &'a WalletSigners,
 }
 
 #[cfg(any(
@@ -48,6 +49,7 @@ pub struct OfflineOperations<'a> {
 /// Requires a wallet and a client.
 pub struct OnlineOperations<'a> {
     pub wallet: &'a mut Wallet,
+    pub signers: &'a WalletSigners,
     pub client: &'a BlockchainClient,
     pub wallet_name: String,
 }
@@ -71,11 +73,15 @@ impl AppContext<Init> {
 }
 
 impl<'a> AppContext<OfflineOperations<'a>> {
-    pub fn new_offline_wallet(datadir: PathBuf, wallet: &'a mut Wallet) -> Self {
+    pub fn new_offline_wallet(
+        datadir: PathBuf,
+        wallet: &'a mut Wallet,
+        signers: &'a WalletSigners,
+    ) -> Self {
         Self {
             network: wallet.network(),
             datadir,
-            state: OfflineOperations { wallet },
+            state: OfflineOperations { wallet, signers },
         }
     }
 }
@@ -90,6 +96,7 @@ impl<'a> AppContext<OnlineOperations<'a>> {
     pub fn new_online_wallet(
         datadir: PathBuf,
         wallet: &'a mut Wallet,
+        signers: &'a WalletSigners,
         client: &'a BlockchainClient,
         wallet_name: String,
     ) -> Self {
@@ -98,6 +105,7 @@ impl<'a> AppContext<OnlineOperations<'a>> {
             datadir,
             state: OnlineOperations {
                 wallet,
+                signers,
                 client,
                 wallet_name,
             },
@@ -134,7 +142,11 @@ mod tests {
             .create_wallet_no_persist()
             .unwrap();
 
-        let ctx = AppContext::new_offline_wallet(PathBuf::new(), &mut wallet);
+        let signers = crate::persister::WalletSigners {
+            external: Default::default(),
+            internal: Default::default(),
+        };
+        let ctx = AppContext::new_offline_wallet(PathBuf::new(), &mut wallet, &signers);
 
         assert_eq!(ctx.network, Network::Regtest);
     }
