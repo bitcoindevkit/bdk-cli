@@ -88,14 +88,23 @@ pub(crate) fn parse_recipient(s: &str) -> Result<(Address<NetworkUnchecked>, u64
 pub(crate) fn configure_send_all<Cs>(
     tx_builder: &mut TxBuilder<'_, Cs>,
     recipient: ScriptBuf,
+    amounts: impl IntoIterator<Item = u64>,
     manual_selection: bool,
-) {
+) -> Result<(), Error> {
+    if amounts.into_iter().any(|amount| amount != 0) {
+        return Err(Error::Generic(
+            "--send_all requires a recipient amount of 0".to_string(),
+        ));
+    }
+
     if manual_selection {
         tx_builder.manually_selected_only();
     } else {
         tx_builder.drain_wallet();
     }
     tx_builder.drain_to(recipient);
+
+    Ok(())
 }
 
 /// Validate an address against the wallet's network and return its script pubkey.

@@ -136,11 +136,14 @@ impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
 
         if self.send_all {
             if recipients.len() == 1 {
+                let to = self.recipients.iter().map(|(_, amount)| *amount);
+                let to_dns = self.dns_recipients.iter().map(|(_, amount)| *amount);
                 configure_send_all(
                     &mut tx_builder,
                     recipients[0].0.clone(),
+                    to.chain(to_dns),
                     self.utxos.is_some(),
-                );
+                )?;
             } else {
                 return Err(Error::Generic(
                     "Wallet can only be drained to a single output".to_string(),
