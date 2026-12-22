@@ -3,8 +3,9 @@ use crate::error::BDKCliError as Error;
 use crate::handlers::{AppCommand, AppContext, OfflineOperations};
 use crate::utils::output::FormatOutput;
 use crate::utils::{
-    check_standard_weight, checked_script_pubkey, max_signed_weight, parse_fee_rate,
-    parse_op_return_base64, parse_op_return_string, parse_outpoint, parse_recipient,
+    check_send_all_amounts, check_standard_weight, checked_script_pubkey, configure_drain,
+    max_signed_weight, parse_fee_rate, parse_op_return_base64, parse_op_return_string,
+    parse_outpoint, parse_recipient,
 };
 use bdk_wallet::bitcoin::address::NetworkUnchecked;
 use bdk_wallet::bitcoin::base64::{Engine, prelude::BASE64_STANDARD};
@@ -254,9 +255,12 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateTxCommand {
 
         if self.send_all {
             if self.recipients.len() == 1 {
-                tx_builder
-                    .drain_wallet()
-                    .drain_to(checked_script_pubkey(&self.recipients[0].0, network)?);
+                check_send_all_amounts([self.recipients[0].1])?;
+                configure_drain(
+                    &mut tx_builder,
+                    checked_script_pubkey(&self.recipients[0].0, network)?,
+                    self.utxos.is_some(),
+                );
             } else {
                 return Err(Error::Generic(
                     "Wallet can only be drained to a single output".to_string(),
@@ -395,16 +399,22 @@ impl AppCommand<AppContext<OfflineOperations<'_>>> for CreateSpTxCommand {
 
         if self.send_all {
             if sp_recipients.len() == 1 && self.recipients.is_none() {
-                tx_builder
-                    .drain_wallet()
-                    .drain_to(sp_recipients[0].get_placeholder_p2tr_spk());
+                check_send_all_amounts([self.silent_payment_recipients[0].1])?;
+                configure_drain(
+                    &mut tx_builder,
+                    sp_recipients[0].get_placeholder_p2tr_spk(),
+                    self.utxos.is_some(),
+                );
             } else if let Some(ref recipients) = self.recipients
                 && sp_recipients.is_empty()
             {
                 if recipients.len() == 1 {
-                    tx_builder
-                        .drain_wallet()
-                        .drain_to(checked_script_pubkey(&recipients[0].0, network)?);
+                    check_send_all_amounts([recipients[0].1])?;
+                    configure_drain(
+                        &mut tx_builder,
+                        checked_script_pubkey(&recipients[0].0, network)?,
+                        self.utxos.is_some(),
+                    );
                 } else {
                     return Err(Error::Generic(
                         "Wallet can only be drain to a single output".to_string(),

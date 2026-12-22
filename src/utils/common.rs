@@ -6,6 +6,7 @@ use bdk_kyoto::{Info, Receiver, UnboundedReceiver, Warning};
 use bdk_message_signer::SignatureFormat;
 #[cfg(feature = "silent-payments")]
 use bdk_sp::encoding::SilentPaymentCode;
+use bdk_wallet::TxBuilder;
 use bdk_wallet::Wallet;
 #[cfg(any(
     feature = "electrum",
@@ -82,6 +83,28 @@ pub(crate) fn parse_recipient(s: &str) -> Result<(Address<NetworkUnchecked>, u64
     let val = u64::from_str(parts[1]).map_err(|e| e.to_string())?;
 
     Ok((addr, val))
+}
+
+pub(crate) fn check_send_all_amounts(amounts: impl IntoIterator<Item = u64>) -> Result<(), Error> {
+    if amounts.into_iter().any(|amount| amount != 0) {
+        return Err(Error::Generic(
+            "--send_all requires a recipient amount of 0".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn configure_drain<Cs>(
+    tx_builder: &mut TxBuilder<'_, Cs>,
+    recipient: ScriptBuf,
+    manual_selection: bool,
+) {
+    if manual_selection {
+        tx_builder.manually_selected_only();
+    } else {
+        tx_builder.drain_wallet();
+    }
+    tx_builder.drain_to(recipient);
 }
 
 /// Validate an address against the wallet's network and return its script pubkey.
