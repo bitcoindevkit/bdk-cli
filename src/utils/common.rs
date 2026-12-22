@@ -85,6 +85,15 @@ pub(crate) fn parse_recipient(s: &str) -> Result<(Address<NetworkUnchecked>, u64
     Ok((addr, val))
 }
 
+pub(crate) fn check_send_all_amounts(amounts: impl IntoIterator<Item = u64>) -> Result<(), Error> {
+    if amounts.into_iter().any(|amount| amount != 0) {
+        return Err(Error::Generic(
+            "--send_all requires a recipient amount of 0".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn configure_drain<Cs>(
     tx_builder: &mut TxBuilder<'_, Cs>,
     recipient: ScriptBuf,
