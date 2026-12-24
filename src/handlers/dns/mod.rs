@@ -42,6 +42,7 @@ impl AsyncAppCommand<AppContext<Init>> for ResolveDnsRecipientCommand {
                 PaymentMethod::LightningBolt11(bolt11) => format!("Bolt 11 invoice ({bolt11})"),
                 PaymentMethod::LightningBolt12(offer) => format!("Bolt 12 invoice ({offer})"),
                 PaymentMethod::OnChain(address) => format!("On chain ({address})"),
+                PaymentMethod::Bark(address) => format!("Bark ({address})"),
                 PaymentMethod::Cashu(cashu) => format!("Cashu payment ({cashu})"),
             })
             .collect();
