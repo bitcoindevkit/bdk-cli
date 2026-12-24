@@ -38,7 +38,7 @@ payjoin = { version = "0.25.0", features = ["v1", "v2", "io", "_test-utils"], op
 reqwest = { version = "0.13.2", default-features = false, features = ["rustls"], optional = true }
 url = { version = "2.5.8", optional = true }
 bdk_message_signer = { version = "0.2.0", optional = true }
-bitcoin-payment-instructions = { version = "0.7.0", optional = true}
+bitcoin-payment-instructions = { version = "0.8.0", optional = true}
 async-hwi = { version = "0.0.35", features = ["specter", "coldcard", "ledger", "jade", "bitbox", "service"], optional = true}
 
 [features]

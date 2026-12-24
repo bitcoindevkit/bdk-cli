@@ -1085,6 +1085,34 @@ mod test_online {
         );
     }
 
+    // `--to_dns` also accepts a plain address, which needs no DNS lookup.
+    #[cfg(feature = "dns_payment")]
+    #[test]
+    fn test_create_dns_tx_pays_to_dns_amount_in_sats() {
+        use bdk_wallet::bitcoin::Psbt;
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        fund_and_sync_wallet(&cli, &env);
+
+        let result = run_wallet_json(
+            &cli,
+            &["create_dns_tx", "--to_dns", &format!("{RECIPIENT}:20000")],
+        );
+        let psbt: Psbt = result["psbt"]
+            .as_str()
+            .expect("create_dns_tx: missing 'psbt'")
+            .parse()
+            .expect("create_dns_tx returned an invalid PSBT");
+
+        assert!(
+            psbt.unsigned_tx
+                .output
+                .iter()
+                .any(|o| o.value.to_sat() == 20_000),
+            "expected the 20_000 sat recipient output"
+        );
+    }
+
     // With neither `--to` nor `--to_dns`, the command errors.
     #[cfg(feature = "dns_payment")]
     #[test]
