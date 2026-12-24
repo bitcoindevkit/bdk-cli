@@ -64,7 +64,10 @@ fn get_onchain_info(
     };
 
     // We need this conversion since Amount from instructions is different from Amount from bitcoin
-    Ok((addr.clone(), Amount::from_sat(onchain_amount.milli_sats())))
+    Ok((
+        addr.clone(),
+        Amount::from_sat(onchain_amount.sats_rounding_up()),
+    ))
 }
 
 pub async fn process_instructions(
@@ -110,12 +113,13 @@ pub async fn process_instructions(
                 ));
             }
 
+            let amount = amount::Amount::from_sats(amount_to_send.to_sat()).map_err(|_| {
+                Error::Generic(format!("Amount to send {amount_to_send} is too large"))
+            })?;
+
             let fixed_instructions = instructions
                 .clone()
-                .set_amount(
-                    amount::Amount::from_sats(amount_to_send.to_sat()).unwrap(),
-                    &resolver,
-                )
+                .set_amount(amount, &resolver)
                 .await
                 .map_err(|err| {
                     Error::Generic(format!("Error occured while parsing instructions {err}"))
@@ -126,7 +130,18 @@ pub async fn process_instructions(
             Ok((onchain_details.0.clone(), onchain_details.1))
         }
 
-        PaymentInstructions::FixedAmount(instructions) => Ok(get_onchain_info(instructions)?),
+        PaymentInstructions::FixedAmount(instructions) => {
+            let (address, fixed_amount) = get_onchain_info(instructions)?;
+
+            if amount_to_send != fixed_amount {
+                return Err(Error::Generic(format!(
+                    "Amount to send should be exactly {} sats, as requested by the recipient",
+                    fixed_amount.to_sat()
+                )));
+            }
+
+            Ok((address, fixed_amount))
+        }
     }
 }
 
@@ -141,8 +156,12 @@ pub async fn resolve_dns_recipient(
     match instructions {
         PaymentInstructions::ConfigurableAmount(ix) => {
             let description = ix.recipient_description().map(|s| s.to_string());
-            let min_amount = ix.min_amt().map(|amnt| Amount::from_sat(amnt.milli_sats()));
-            let max_amount = ix.max_amt().map(|amnt| Amount::from_sat(amnt.milli_sats()));
+            let min_amount = ix
+                .min_amt()
+                .map(|amnt| Amount::from_sat(amnt.sats_rounding_up()));
+            let max_amount = ix
+                .max_amt()
+                .map(|amnt| Amount::from_sat(amnt.sats_rounding_up()));
 
             // Let's set a dummy amount to resolve the payment methods accepted.
             let fixed_instructions = ix
@@ -163,9 +182,11 @@ pub async fn resolve_dns_recipient(
         }
 
         PaymentInstructions::FixedAmount(ix) => {
+            // Methods can ask for slightly different amounts. Only on-chain can be paid here.
             let max_amount = ix
-                .max_amount()
-                .map(|amnt| Amount::from_sat(amnt.milli_sats()));
+                .onchain_payment_amount()
+                .or(ix.max_amount())
+                .map(|amnt| Amount::from_sat(amnt.sats_rounding_up()));
 
             let payment = ResolvedPaymentInfo {
                 min_amount: None,
@@ -178,5 +199,84 @@ pub async fn resolve_dns_recipient(
 
             Ok(payment)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ADDRESS: &str = "bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+
+    // `bitcoin:` URIs are parsed without a DNS lookup, so the resolver is never used.
+    async fn pay(uri: &str, sats: u64) -> Result<Amount, Error> {
+        let (resolver, instructions) = parse_dns_instructions(uri, Network::Bitcoin, "127.0.0.1")
+            .await
+            .unwrap();
+        let (address, amount) =
+            process_instructions(Amount::from_sat(sats), &instructions, resolver).await?;
+        assert_eq!(address.to_string(), ADDRESS);
+        Ok(amount)
+    }
+
+    #[tokio::test]
+    async fn fixed_amount_is_paid_in_sats() {
+        let uri = format!("bitcoin:{ADDRESS}?amount=0.0001");
+
+        assert_eq!(pay(&uri, 10_000).await.unwrap(), Amount::from_sat(10_000));
+    }
+
+    #[tokio::test]
+    async fn configurable_amount_is_paid_in_sats() {
+        let uri = format!("bitcoin:{ADDRESS}");
+
+        assert_eq!(pay(&uri, 10_000).await.unwrap(), Amount::from_sat(10_000));
+        assert_eq!(pay(&uri, 1).await.unwrap(), Amount::from_sat(1));
+    }
+
+    #[tokio::test]
+    async fn resolved_fixed_amount_is_shown_in_sats() {
+        let uri = format!("bitcoin:{ADDRESS}?amount=0.0001");
+
+        let resolved = resolve_dns_recipient(&uri, Network::Bitcoin, "127.0.0.1")
+            .await
+            .unwrap();
+
+        assert_eq!(resolved.max_amount, Some(Amount::from_sat(10_000)));
+    }
+
+    #[tokio::test]
+    async fn different_amount_for_fixed_instructions_is_rejected() {
+        let uri = format!("bitcoin:{ADDRESS}?amount=0.0001");
+
+        for sats in [0, 9_999, 10_001] {
+            let err = pay(&uri, sats).await.unwrap_err().to_string();
+            assert!(
+                err.contains("exactly 10000 sats"),
+                "unexpected error: {err}"
+            );
+        }
+    }
+
+    // A recipient may ask for slightly different on-chain and off-chain amounts.
+    #[tokio::test]
+    async fn resolved_fixed_amount_is_accepted_when_methods_differ() {
+        // The Cashu request asks for 10,050 sats.
+        let uri =
+            format!("bitcoin:{ADDRESS}?amount=0.0001&creq=creqb1qgqqsqqqqqqqqqp8ggpsqqgqh22esn");
+
+        let resolved = resolve_dns_recipient(&uri, Network::Bitcoin, "127.0.0.1")
+            .await
+            .unwrap();
+        let shown = resolved.max_amount.unwrap();
+
+        assert_eq!(pay(&uri, shown.to_sat()).await.unwrap(), shown);
+    }
+
+    #[tokio::test]
+    async fn amount_over_21_million_btc_is_rejected() {
+        let uri = format!("bitcoin:{ADDRESS}");
+
+        assert!(pay(&uri, Amount::MAX_MONEY.to_sat() + 1).await.is_err());
     }
 }
