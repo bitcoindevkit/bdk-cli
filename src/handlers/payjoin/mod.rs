@@ -1,7 +1,7 @@
 use crate::client::BlockchainClient;
 use crate::error::BDKCliError as Error;
 use bdk_wallet::{
-    SignOptions, Wallet,
+    LocalOutput, SignOptions, Wallet,
     bitcoin::{FeeRate, Psbt, Txid, consensus::encode::serialize_hex},
 };
 use payjoin::bitcoin::TxIn;
@@ -521,6 +521,13 @@ impl<'a> PayjoinManager<'a> {
         .await
     }
 
+    fn contribution_candidates(&self) -> impl Iterator<Item = LocalOutput> {
+        self.wallet
+            .list_unspent()
+            .filter(|output| output.chain_position.is_confirmed())
+            .filter(|output| !self.wallet.is_outpoint_locked(output.outpoint))
+    }
+
     async fn contribute_inputs(
         &mut self,
         receiver: Receiver<WantsInputs>,
@@ -529,9 +536,7 @@ impl<'a> PayjoinManager<'a> {
         blockchain_client: &BlockchainClient,
     ) -> Result<(), Error> {
         let candidate_inputs: Vec<InputPair> = self
-            .wallet
-            .list_unspent()
-            .filter(|output| output.chain_position.is_confirmed())
+            .contribution_candidates()
             .map(|output| {
                 let psbtin = self
                     .wallet
@@ -1062,5 +1067,32 @@ impl<'a> PayjoinManager<'a> {
 
         send_rows.extend(recv_rows);
         Ok(send_rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bdk_wallet::bitcoin::Amount;
+    use bdk_wallet::test_utils::{get_funded_wallet_wpkh, receive_output_in_latest_block};
+
+    use super::*;
+
+    #[test]
+    fn locked_utxos_are_not_contribution_candidates() {
+        let (mut wallet, _) = get_funded_wallet_wpkh();
+        let unlocked = wallet.list_unspent().next().unwrap().outpoint;
+        let locked = receive_output_in_latest_block(&mut wallet, Amount::from_sat(30_000));
+        wallet.lock_outpoint(locked);
+
+        let manager = PayjoinManager {
+            wallet: &mut wallet,
+            relay_manager: RelayManager::new(),
+            db: Arc::new(db::Database::create(":memory:").unwrap()),
+        };
+        let candidates: Vec<_> = manager
+            .contribution_candidates()
+            .map(|output| output.outpoint)
+            .collect();
+        assert_eq!(candidates, [unlocked]);
     }
 }

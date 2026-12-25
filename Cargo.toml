@@ -80,3 +80,4 @@ predicates = "3.0"
 tempfile = "3.8"
 assert_cmd = "2.2.2"
 bdk_testenv = "0.13.1"
+bdk_wallet = { version = "3.1.0", features = ["test-utils"] }
