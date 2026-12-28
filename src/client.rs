@@ -167,7 +167,7 @@ impl BlockchainClient {
                         let percent_done = f64::from(block_event.block_height())
                             / f64::from(blockchain_info.headers as u32)
                             * 100f64;
-                        println!(
+                        eprintln!(
                             "Applying block at height: {}, {:.2}% done.",
                             block_event.block_height(),
                             percent_done
