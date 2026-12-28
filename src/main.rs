@@ -9,6 +9,7 @@
 #![doc = include_str!("../README.md")]
 #![doc(html_logo_url = "https://github.com/bitcoindevkit/bdk/raw/master/static/bdk.png")]
 #![warn(missing_docs)]
+#![warn(clippy::print_stdout)]
 
 mod client;
 mod commands;
@@ -158,11 +159,14 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
             ))]
             let client = runtime.build_client(&wallet).ok();
 
-            println!(
-                "Entering REPL mode for wallet '{}'. \
+            #[allow(clippy::print_stdout)]
+            {
+                println!(
+                    "Entering REPL mode for wallet '{}'. \
                      Type 'exit' to quit.",
-                wallet_name
-            );
+                    wallet_name
+                );
+            }
 
             loop {
                 let line = crate::handlers::repl::readline()?;

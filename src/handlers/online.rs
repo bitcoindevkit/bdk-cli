@@ -209,7 +209,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for FullScanCommand {
                             let percent_done = f64::from(block_event.block_height())
                                 / f64::from(blockchain_info.headers as u32)
                                 * 100f64;
-                            println!(
+                            eprintln!(
                                 "Applying block at height: {}, {:.2}% done.",
                                 block_event.block_height(),
                                 percent_done
@@ -242,27 +242,6 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for FullScanCommand {
             }
         }
         Ok(json!({ "message": "Full scan completed successfully." }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::FullScanCommand;
-    use clap::Parser;
-
-    #[test]
-    fn stop_gap_is_gated_to_supported_backends() {
-        #[cfg(any(feature = "electrum", feature = "esplora"))]
-        {
-            let default = FullScanCommand::try_parse_from(["bdk-cli"]).unwrap();
-            assert_eq!(default.stop_gap, None);
-            let custom =
-                FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).unwrap();
-            assert_eq!(custom.stop_gap, Some(42));
-        }
-
-        #[cfg(not(any(feature = "electrum", feature = "esplora")))]
-        assert!(FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).is_err());
     }
 }
 
@@ -336,7 +315,7 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for SyncCommand {
                             let percent_done = f64::from(block_event.block_height())
                                 / f64::from(blockchain_info.headers as u32)
                                 * 100f64;
-                            println!(
+                            eprintln!(
                                 "Applying block at height: {}, {:.2}% done.",
                                 block_event.block_height(),
                                 percent_done
@@ -603,5 +582,26 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for PayjoinHistoryCommand
             .collect();
 
         Ok(json!({ "sessions": sessions }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FullScanCommand;
+    use clap::Parser;
+
+    #[test]
+    fn stop_gap_is_gated_to_supported_backends() {
+        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        {
+            let default = FullScanCommand::try_parse_from(["bdk-cli"]).unwrap();
+            assert_eq!(default.stop_gap, None);
+            let custom =
+                FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).unwrap();
+            assert_eq!(custom.stop_gap, Some(42));
+        }
+
+        #[cfg(not(any(feature = "electrum", feature = "esplora")))]
+        assert!(FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).is_err());
     }
 }

@@ -29,6 +29,7 @@ page. See [DEVELOPMENT_CYCLE.md](DEVELOPMENT_CYCLE.md) for more details.
 - Fixed `wallet config --force` silently changing an existing wallet's network, which left the wallet unable to load; it is now rejected
 - Fixed transaction creation to reject addresses and silent payment codes from a different network instead of silently using them
 - Changed `receive_payjoin`, `send_payjoin`, `resume_payjoin`, `payjoin_history` and `resolve_dns_recipient` to print their JSON directly instead of as a string inside a `message` field; `resolve_dns_recipient` now leaves out `description`, `min_amount` and `max_amount` when they are not set
+- Fixed `receive_payjoin`, `send_payjoin` and `resume_payjoin` printing progress messages to stdout, which broke their JSON output; progress is now printed to stderr
 
 ## [4.0.0]
 
