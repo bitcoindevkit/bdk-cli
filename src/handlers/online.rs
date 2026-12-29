@@ -245,27 +245,6 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for FullScanCommand {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::FullScanCommand;
-    use clap::Parser;
-
-    #[test]
-    fn stop_gap_is_gated_to_supported_backends() {
-        #[cfg(any(feature = "electrum", feature = "esplora"))]
-        {
-            let default = FullScanCommand::try_parse_from(["bdk-cli"]).unwrap();
-            assert_eq!(default.stop_gap, None);
-            let custom =
-                FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).unwrap();
-            assert_eq!(custom.stop_gap, Some(42));
-        }
-
-        #[cfg(not(any(feature = "electrum", feature = "esplora")))]
-        assert!(FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).is_err());
-    }
-}
-
 #[derive(Parser, Debug, PartialEq, Eq, Clone)]
 pub struct SyncCommand;
 
@@ -603,5 +582,26 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for PayjoinHistoryCommand
             .collect();
 
         Ok(json!({ "sessions": sessions }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FullScanCommand;
+    use clap::Parser;
+
+    #[test]
+    fn stop_gap_is_gated_to_supported_backends() {
+        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        {
+            let default = FullScanCommand::try_parse_from(["bdk-cli"]).unwrap();
+            assert_eq!(default.stop_gap, None);
+            let custom =
+                FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).unwrap();
+            assert_eq!(custom.stop_gap, Some(42));
+        }
+
+        #[cfg(not(any(feature = "electrum", feature = "esplora")))]
+        assert!(FullScanCommand::try_parse_from(["bdk-cli", "--scan-stop-gap", "42"]).is_err());
     }
 }
