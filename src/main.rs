@@ -75,6 +75,8 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                         &mut wallet,
                         &client,
                         runtime.wallet_name.clone(),
+                        #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+                        runtime.wallet_opts.proxy_opts.clone(),
                     );
 
                     cmd.execute(&mut ctx).await?;
@@ -89,6 +91,10 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                 {
                     let mut ctx =
                         AppContext::new_offline_wallet(runtime.home_dir.clone(), &mut wallet);
+                    #[cfg(feature = "dns_payment")]
+                    {
+                        ctx.state.proxy_configured = runtime.wallet_opts.has_proxy();
+                    }
 
                     match cmd {
                         #[cfg(feature = "dns_payment")]
@@ -190,6 +196,8 @@ async fn run(cli_opts: CliOpts) -> Result<(), Error> {
                         feature = "cbf"
                     ))]
                     &wallet_name,
+                    #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+                    &runtime.wallet_opts.proxy_opts,
                 )
                 .await
                 .map_err(Error::Generic)?;

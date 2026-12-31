@@ -28,10 +28,21 @@ pub struct ResolveDnsRecipientCommand {
     /// DNS resolver address
     #[arg(long, default_value = "8.8.8.8")]
     pub resolver: String,
+    /// SOCKS5 proxy address (unsupported by BIP-353 DNS resolution; fails closed if set).
+    #[arg(env = "PROXY_ADDRS_PORT", long = "proxy")]
+    pub proxy: Option<String>,
 }
 
 impl AsyncAppCommand<AppContext<Init>> for ResolveDnsRecipientCommand {
     async fn execute(&self, ctx: &mut AppContext<Init>) -> Result<Value, Error> {
+        if self.proxy.is_some() {
+            return Err(Error::Generic(
+                "BIP-353 DNS resolution (`resolve_dns_recipient`) does not support a SOCKS5 \
+                 proxy; refusing to connect directly to the DNS resolver."
+                    .to_string(),
+            ));
+        }
+
         let resolved = resolve_dns_recipient(&self.hrn, ctx.network, &self.resolver)
             .await
             .map_err(|e| Error::Generic(format!("{:?}", e)))?;
@@ -109,6 +120,15 @@ pub struct CreateDnsTxCommand {
 
 impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
     async fn execute(&self, ctx: &mut AppContext<OfflineOperations<'_>>) -> Result<Value, Error> {
+        if !self.dns_recipients.is_empty() && ctx.state.proxy_configured {
+            return Err(Error::Generic(
+                "BIP-353 DNS resolution (`--to_dns`) does not support a SOCKS5 proxy; \
+                 refusing to connect directly to the DNS resolver. \
+                 Remove --proxy from the wallet configuration or pass on-chain addresses via --to."
+                    .to_string(),
+            ));
+        }
+
         let network = ctx.network;
         let mut recipients: Vec<(ScriptBuf, u64)> = self
             .recipients

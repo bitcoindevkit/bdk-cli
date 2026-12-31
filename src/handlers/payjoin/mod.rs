@@ -36,6 +36,7 @@ pub mod ohttp;
 pub(crate) struct PayjoinManager<'a> {
     wallet: &'a mut Wallet,
     relay_manager: RelayManager,
+    http_client: reqwest::Client,
     db: Arc<crate::handlers::payjoin::db::Database>,
 }
 
@@ -119,13 +120,17 @@ impl<'a> PayjoinManager<'a> {
         wallet: &'a mut Wallet,
         datadir: Option<PathBuf>,
         wallet_name: &str,
+        proxied_client: Option<reqwest::Client>,
+        proxy_timeout: Option<std::time::Duration>,
     ) -> Result<Self, Error> {
         let db = open_payjoin_db(datadir, wallet_name)?;
-        let relay_manager = RelayManager::new();
+        let http_client = proxied_client.clone().unwrap_or_default();
+        let relay_manager = RelayManager::new(proxied_client, proxy_timeout);
 
         Ok(Self {
             wallet,
             relay_manager,
+            http_client,
             db,
         })
     }
@@ -824,11 +829,20 @@ impl<'a> PayjoinManager<'a> {
         &self,
         req: payjoin::Request,
     ) -> reqwest::Result<reqwest::Response> {
-        let client = reqwest::Client::new();
-        client
-            .post(req.url)
-            .header("Content-Type", req.content_type)
-            .body(req.body)
+        self.post_request(&req.url, req.content_type, req.body)
+            .await
+    }
+
+    async fn post_request(
+        &self,
+        url: &str,
+        content_type: &str,
+        body: Vec<u8>,
+    ) -> reqwest::Result<reqwest::Response> {
+        self.http_client
+            .post(url)
+            .header("Content-Type", content_type)
+            .body(body)
             .send()
             .await?
             .error_for_status()
@@ -1062,5 +1076,115 @@ impl<'a> PayjoinManager<'a> {
 
         send_rows.extend(recv_rows);
         Ok(send_rows)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bdk_wallet::bitcoin::Network;
+    use std::net::TcpListener;
+    use std::sync::mpsc::{Receiver, channel};
+    use std::thread;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    const DESCRIPTOR: &str = "wpkh(tpubD6NzVbkrYhZ4XgiXtGrdW5XDAPFCL9h7we1vwNCpn8tGbBcgfVYjXyhWo4E1xkh56hjod1RhGjxbaTLV3X4FyWuejifB9jusQ46QzG87VKp/0/*)";
+
+    fn spawn_listener() -> (String, Receiver<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind listener");
+        let addr = listener.local_addr().unwrap().to_string();
+        let (tx, rx) = channel();
+        thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                drop(stream);
+                if tx.send(()).is_err() {
+                    break;
+                }
+            }
+        });
+        (addr, rx)
+    }
+
+    fn test_wallet() -> Wallet {
+        Wallet::create_single(DESCRIPTOR)
+            .network(Network::Testnet)
+            .create_wallet_no_persist()
+            .expect("test wallet")
+    }
+
+    #[tokio::test]
+    async fn send_payjoin_post_request_routes_through_socks5_proxy() {
+        let (proxy_addr, proxy_rx) = spawn_listener();
+        let (endpoint_addr, endpoint_rx) = spawn_listener();
+
+        let proxy = reqwest::Proxy::all(format!("socks5h://{proxy_addr}")).expect("socks5h proxy");
+        let client = reqwest::Client::builder()
+            .proxy(proxy)
+            .timeout(Duration::from_secs(5))
+            .build()
+            .expect("proxied client");
+
+        let temp_dir = TempDir::new().expect("tempdir");
+        let mut wallet = test_wallet();
+        let manager = PayjoinManager::new(
+            &mut wallet,
+            Some(temp_dir.path().to_path_buf()),
+            "proxy_post_test",
+            Some(client),
+            Some(Duration::from_secs(5)),
+        )
+        .expect("payjoin manager");
+
+        let res = manager
+            .post_request(
+                &format!("http://{endpoint_addr}/pj"),
+                "text/plain",
+                b"psbt-payload".to_vec(),
+            )
+            .await;
+        assert!(
+            res.is_err(),
+            "stub proxy should fail rather than fall back to a direct POST"
+        );
+        assert!(
+            proxy_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "Payjoin POST did not contact the SOCKS5 proxy"
+        );
+        assert!(
+            endpoint_rx
+                .recv_timeout(Duration::from_millis(200))
+                .is_err(),
+            "Payjoin POST connected directly to the endpoint despite --proxy"
+        );
+    }
+
+    #[tokio::test]
+    async fn send_payjoin_post_request_without_proxy_connects_directly() {
+        let (endpoint_addr, endpoint_rx) = spawn_listener();
+
+        let temp_dir = TempDir::new().expect("tempdir");
+        let mut wallet = test_wallet();
+        let manager = PayjoinManager::new(
+            &mut wallet,
+            Some(temp_dir.path().to_path_buf()),
+            "direct_post_test",
+            None,
+            None,
+        )
+        .expect("payjoin manager");
+
+        let res = manager
+            .post_request(
+                &format!("http://{endpoint_addr}/pj"),
+                "text/plain",
+                b"psbt-payload".to_vec(),
+            )
+            .await;
+        assert!(res.is_err());
+        assert!(
+            endpoint_rx.recv_timeout(Duration::from_secs(5)).is_ok(),
+            "direct Payjoin POST did not reach the endpoint"
+        );
     }
 }
