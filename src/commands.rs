@@ -53,7 +53,12 @@ use bdk_wallet::bitcoin::Network;
 use clap::{Args, Parser, Subcommand, value_parser};
 use clap_complete::Shell;
 
-#[cfg(any(feature = "rpc", feature = "cbf"))]
+#[cfg(any(
+    feature = "electrum",
+    feature = "esplora",
+    feature = "rpc",
+    feature = "cbf"
+))]
 use crate::error::BDKCliError as Error;
 #[cfg(feature = "dns_payment")]
 use crate::handlers::dns::{CreateDnsTxCommand, ResolveDnsRecipientCommand};
@@ -322,6 +327,21 @@ pub struct WalletOpts {
     pub proxy_opts: ProxyOpts,
 }
 
+#[cfg(feature = "dns_payment")]
+impl WalletOpts {
+    /// Returns whether a SOCKS5 proxy is configured for this wallet.
+    pub(crate) fn has_proxy(&self) -> bool {
+        #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+        {
+            self.proxy_opts.proxy.is_some()
+        }
+        #[cfg(not(any(feature = "electrum", feature = "esplora", feature = "cbf")))]
+        {
+            false
+        }
+    }
+}
+
 #[cfg(any(feature = "rpc", feature = "cbf"))]
 impl WalletOpts {
     /// Reject a proxy the selected backend cannot honour at all, rather than
@@ -408,19 +428,75 @@ pub struct ProxyOpts {
     pub timeout: Option<u8>,
 }
 
-#[cfg(feature = "cbf")]
+#[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
 impl ProxyOpts {
+    /// Strip a leading `socks5h://` or `socks5://` scheme from `--proxy`, if present.
+    pub(crate) fn stripped_proxy_addr(&self) -> Option<&str> {
+        let addr = self.proxy.as_deref()?;
+        Some(
+            addr.strip_prefix("socks5h://")
+                .or_else(|| addr.strip_prefix("socks5://"))
+                .unwrap_or(addr),
+        )
+    }
+
+    /// Render `--proxy` as a `socks5h://` URL so the proxy resolves hostnames
+    /// remotely instead of leaking local DNS queries.
+    ///
+    /// Fails closed if `--proxy` carries a non-SOCKS5 URL scheme.
+    pub(crate) fn socks5h_url(&self) -> Result<Option<String>, Error> {
+        let Some(addr) = self.stripped_proxy_addr() else {
+            return Ok(None);
+        };
+        if addr.contains("://") {
+            return Err(Error::Generic(format!(
+                "Invalid SOCKS5 proxy URL '{addr}': only socks5:// or socks5h:// proxies are supported"
+            )));
+        }
+        Ok(Some(format!("socks5h://{addr}")))
+    }
+
+    /// Build a [`reqwest::Client`] honouring `--proxy`, `--proxy_auth`, and `--timeout`.
+    ///
+    /// Returns `Ok(None)` when no `--proxy` is configured. Fails closed with an error if the
+    /// configured proxy URL is invalid or uses a non-SOCKS5 scheme.
+    pub(crate) fn build_reqwest_client(&self) -> Result<Option<reqwest::Client>, Error> {
+        let Some(proxy_url) = self.socks5h_url()? else {
+            return Ok(None);
+        };
+
+        let proxy = reqwest::Proxy::all(&proxy_url)
+            .map_err(|e| Error::Generic(format!("Invalid SOCKS5 proxy URL '{proxy_url}': {e}")))?;
+
+        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        let proxy = match &self.proxy_auth {
+            Some((user, password)) => proxy.basic_auth(user, password),
+            None => proxy,
+        };
+
+        let builder = reqwest::Client::builder().proxy(proxy);
+
+        #[cfg(any(feature = "electrum", feature = "esplora"))]
+        let builder = match self.timeout {
+            Some(timeout) => builder.timeout(std::time::Duration::from_secs(timeout as u64)),
+            None => builder,
+        };
+
+        let client = builder
+            .build()
+            .map_err(|e| Error::Generic(format!("Failed to build proxied HTTP client: {e}")))?;
+
+        Ok(Some(client))
+    }
+
     /// The proxy as a [`SocketAddr`] for kyoto.
     ///
     /// Unlike the electrum and esplora backends this cannot take a hostname.
+    #[cfg(feature = "cbf")]
     pub(crate) fn socket_addr(&self) -> Result<Option<std::net::SocketAddr>, Error> {
-        let Some(addr) = self.proxy.as_ref() else {
+        let Some(addr) = self.stripped_proxy_addr() else {
             return Ok(None);
         };
-        let addr = addr
-            .strip_prefix("socks5h://")
-            .or_else(|| addr.strip_prefix("socks5://"))
-            .unwrap_or(addr);
 
         addr.parse().map(Some).map_err(|_| {
             Error::Generic(format!(
@@ -613,5 +689,94 @@ mod cbf_proxy_tests {
         let mut opts = proxy_opts("127.0.0.1:9050");
         opts.proxy = None;
         assert_eq!(opts.socket_addr().unwrap(), None);
+    }
+}
+
+#[cfg(all(test, any(feature = "electrum", feature = "esplora", feature = "cbf")))]
+mod reqwest_proxy_tests {
+    use super::*;
+
+    fn proxy_opts(proxy: Option<&str>) -> ProxyOpts {
+        ProxyOpts {
+            proxy: proxy.map(str::to_string),
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            proxy_auth: None,
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            retries: 5,
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            timeout: None,
+        }
+    }
+
+    #[test]
+    fn socks5h_url_normalizes_spellings() {
+        assert_eq!(
+            proxy_opts(Some("127.0.0.1:9050"))
+                .socks5h_url()
+                .unwrap()
+                .as_deref(),
+            Some("socks5h://127.0.0.1:9050")
+        );
+        assert_eq!(
+            proxy_opts(Some("socks5://127.0.0.1:9050"))
+                .socks5h_url()
+                .unwrap()
+                .as_deref(),
+            Some("socks5h://127.0.0.1:9050")
+        );
+        assert_eq!(
+            proxy_opts(Some("socks5h://127.0.0.1:9050"))
+                .socks5h_url()
+                .unwrap()
+                .as_deref(),
+            Some("socks5h://127.0.0.1:9050")
+        );
+        assert_eq!(
+            proxy_opts(Some("[::1]:9050"))
+                .socks5h_url()
+                .unwrap()
+                .as_deref(),
+            Some("socks5h://[::1]:9050")
+        );
+        assert_eq!(proxy_opts(None).socks5h_url().unwrap(), None);
+    }
+
+    #[test]
+    fn build_reqwest_client_returns_none_without_proxy() {
+        assert!(
+            proxy_opts(None)
+                .build_reqwest_client()
+                .expect("no proxy should succeed")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn build_reqwest_client_accepts_valid_proxy() {
+        let opts = ProxyOpts {
+            proxy: Some("127.0.0.1:9050".to_string()),
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            proxy_auth: Some(("user".to_string(), "p@ss:word".to_string())),
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            retries: 5,
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            timeout: Some(15),
+        };
+        assert!(
+            opts.build_reqwest_client()
+                .expect("valid proxy should build client")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn build_reqwest_client_rejects_invalid_proxy_url() {
+        let err = proxy_opts(Some("http://127.0.0.1:9050"))
+            .build_reqwest_client()
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("Invalid SOCKS5 proxy URL"),
+            "unexpected error: {err}"
+        );
     }
 }

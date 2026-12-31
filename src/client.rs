@@ -236,11 +236,7 @@ fn electrum_config(proxy_opts: &ProxyOpts) -> bdk_electrum::electrum_client::Con
 /// identifies the server being synced against.
 #[cfg(feature = "esplora")]
 fn esplora_proxy_url(proxy_opts: &ProxyOpts) -> Option<String> {
-    let addr = proxy_opts.proxy.as_ref()?;
-    let addr = addr
-        .strip_prefix("socks5h://")
-        .or_else(|| addr.strip_prefix("socks5://"))
-        .unwrap_or(addr);
+    let addr = proxy_opts.stripped_proxy_addr()?;
 
     Some(match &proxy_opts.proxy_auth {
         Some((user, password)) => format!("socks5h://{user}:{password}@{addr}"),

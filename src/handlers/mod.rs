@@ -36,6 +36,8 @@ pub struct Init;
 /// Requires only a wallet.
 pub struct OfflineOperations<'a> {
     pub wallet: &'a mut Wallet,
+    #[cfg(feature = "dns_payment")]
+    pub proxy_configured: bool,
 }
 
 #[cfg(any(
@@ -50,6 +52,39 @@ pub struct OnlineOperations<'a> {
     pub wallet: &'a mut Wallet,
     pub client: &'a BlockchainClient,
     pub wallet_name: String,
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+    pub proxy_opts: crate::commands::ProxyOpts,
+}
+
+#[cfg(any(
+    feature = "electrum",
+    feature = "esplora",
+    feature = "rpc",
+    feature = "cbf"
+))]
+impl OnlineOperations<'_> {
+    /// Build a proxied [`reqwest::Client`] if `--proxy` is configured for this wallet,
+    /// along with any explicit proxy timeout.
+    pub(crate) fn build_payjoin_proxy_client(
+        &self,
+    ) -> Result<(Option<reqwest::Client>, Option<std::time::Duration>), Error> {
+        #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+        {
+            let client = self.proxy_opts.build_reqwest_client()?;
+            #[cfg(any(feature = "electrum", feature = "esplora"))]
+            let timeout = self
+                .proxy_opts
+                .timeout
+                .map(|secs| std::time::Duration::from_secs(secs as u64));
+            #[cfg(not(any(feature = "electrum", feature = "esplora")))]
+            let timeout = None;
+            Ok((client, timeout))
+        }
+        #[cfg(not(any(feature = "electrum", feature = "esplora", feature = "cbf")))]
+        {
+            Ok((None, None))
+        }
+    }
 }
 
 /// The generic context
@@ -75,7 +110,11 @@ impl<'a> AppContext<OfflineOperations<'a>> {
         Self {
             network: wallet.network(),
             datadir,
-            state: OfflineOperations { wallet },
+            state: OfflineOperations {
+                wallet,
+                #[cfg(feature = "dns_payment")]
+                proxy_configured: false,
+            },
         }
     }
 }
@@ -92,6 +131,8 @@ impl<'a> AppContext<OnlineOperations<'a>> {
         wallet: &'a mut Wallet,
         client: &'a BlockchainClient,
         wallet_name: String,
+        #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+        proxy_opts: crate::commands::ProxyOpts,
     ) -> Self {
         Self {
             network: wallet.network(),
@@ -100,6 +141,8 @@ impl<'a> AppContext<OnlineOperations<'a>> {
                 wallet,
                 client,
                 wallet_name,
+                #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+                proxy_opts,
             },
         }
     }

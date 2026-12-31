@@ -454,10 +454,17 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for ReceivePayjoinCommand
     async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
+        let (proxied_client, proxy_timeout) = ctx.state.build_payjoin_proxy_client()?;
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
-        let mut payjoin_manager = PayjoinManager::new(wallet, Some(datadir), &wallet_name)?;
+        let mut payjoin_manager = PayjoinManager::new(
+            wallet,
+            Some(datadir),
+            &wallet_name,
+            proxied_client,
+            proxy_timeout,
+        )?;
         payjoin_manager
             .receive_payjoin(
                 self.amount,
@@ -501,10 +508,17 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for SendPayjoinCommand {
     async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
+        let (proxied_client, proxy_timeout) = ctx.state.build_payjoin_proxy_client()?;
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
-        let mut payjoin_manager = PayjoinManager::new(wallet, Some(datadir), &wallet_name)?;
+        let mut payjoin_manager = PayjoinManager::new(
+            wallet,
+            Some(datadir),
+            &wallet_name,
+            proxied_client,
+            proxy_timeout,
+        )?;
         let txid = payjoin_manager
             .send_payjoin(
                 self.uri.clone(),
@@ -541,10 +555,17 @@ impl AsyncAppCommand<AppContext<OnlineOperations<'_>>> for ResumePayjoinCommand 
     async fn execute(&self, ctx: &mut AppContext<OnlineOperations<'_>>) -> Result<Value, Error> {
         let wallet_name = ctx.state.wallet_name.clone();
         let datadir = ctx.datadir.clone();
+        let (proxied_client, proxy_timeout) = ctx.state.build_payjoin_proxy_client()?;
         let wallet = &mut ctx.state.wallet;
         let client = ctx.state.client;
 
-        let mut payjoin_manager = PayjoinManager::new(wallet, Some(datadir), &wallet_name)?;
+        let mut payjoin_manager = PayjoinManager::new(
+            wallet,
+            Some(datadir),
+            &wallet_name,
+            proxied_client,
+            proxy_timeout,
+        )?;
         let outcome = payjoin_manager
             .resume_payjoins(
                 self.directory.clone(),

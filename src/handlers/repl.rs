@@ -17,6 +17,11 @@ use {
     )
 ))]
 use crate::client::BlockchainClient;
+#[cfg(all(
+    feature = "repl",
+    any(feature = "electrum", feature = "esplora", feature = "cbf")
+))]
+use crate::commands::ProxyOpts;
 #[cfg(feature = "repl")]
 use {crate::commands::WalletSubCommand, crate::error::BDKCliError as Error, std::io::Write};
 
@@ -40,6 +45,7 @@ pub(crate) async fn respond(
         feature = "cbf"
     ))]
     wallet_name: &str,
+    #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))] proxy_opts: &ProxyOpts,
 ) -> Result<bool, String> {
     let args = shlex::split(line).ok_or("error: Invalid quoting".to_string())?;
 
@@ -71,6 +77,8 @@ pub(crate) async fn respond(
                     wallet,
                     client_ref,
                     wallet_name.to_string(),
+                    #[cfg(any(feature = "electrum", feature = "esplora", feature = "cbf"))]
+                    proxy_opts.clone(),
                 );
 
                 cmd.execute(&mut ctx).await.map_err(|e| e.to_string())?;

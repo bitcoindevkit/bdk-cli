@@ -7,7 +7,7 @@
 mod test_proxy {
     use crate::common::BdkCli;
     use assert_cmd::Command;
-    #[cfg(any(feature = "rpc", feature = "cbf"))]
+    #[cfg(any(feature = "rpc", feature = "cbf", feature = "dns_payment"))]
     use predicates::prelude::*;
     use serde_json::Value;
     use std::time::Duration;
@@ -294,5 +294,191 @@ mod test_proxy {
             .stderr(predicate::str::contains(
                 "cbf backend does not support --timeout",
             ));
+    }
+
+    /// With `--proxy` set, `receive_payjoin` must fetch OHTTP keys through the
+    /// SOCKS5 proxy rather than connecting directly to the directory or relay.
+    #[cfg(feature = "esplora")]
+    #[test]
+    fn test_receive_payjoin_ohttp_keys_go_through_the_proxy() {
+        let (directory_addr, directory_rx) = spawn_listener();
+        let (relay_addr, relay_rx) = spawn_listener();
+        let (proxy_addr, proxy_rx) = spawn_listener();
+
+        let (cli, _temp_dir) =
+            setup_wallet_for("esplora", "http://127.0.0.1:18443", Some(&proxy_addr));
+
+        let mut cmd = cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "receive_payjoin",
+            "--amount",
+            "10000",
+            "--directory",
+            &format!("http://{directory_addr}"),
+            "--ohttp_relay",
+            &format!("http://{relay_addr}"),
+        ]);
+        cmd.timeout(Duration::from_secs(30));
+        cmd.assert().failure();
+
+        assert!(
+            connected(&proxy_rx),
+            "the proxy was never contacted: receive_payjoin OHTTP key fetch bypassed --proxy"
+        );
+        assert!(
+            !connected(&directory_rx),
+            "a direct connection reached the Payjoin directory despite --proxy"
+        );
+        assert!(
+            !connected(&relay_rx),
+            "a direct connection reached the OHTTP relay despite --proxy"
+        );
+    }
+
+    /// Control for `test_receive_payjoin_ohttp_keys_go_through_the_proxy`:
+    /// without `--proxy`, `receive_payjoin` reaches the configured OHTTP relay directly.
+    #[cfg(feature = "esplora")]
+    #[test]
+    fn test_receive_payjoin_without_proxy_contacts_relay_directly() {
+        let (directory_addr, _directory_rx) = spawn_listener();
+        let (relay_addr, relay_rx) = spawn_listener();
+
+        let (cli, _temp_dir) = setup_wallet_for("esplora", "http://127.0.0.1:18443", None);
+
+        let mut cmd = cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "receive_payjoin",
+            "--amount",
+            "10000",
+            "--directory",
+            &format!("http://{directory_addr}"),
+            "--ohttp_relay",
+            &format!("http://{relay_addr}"),
+        ]);
+        cmd.timeout(Duration::from_secs(30));
+        cmd.assert().failure();
+
+        assert!(
+            connected(&relay_rx),
+            "no direct connection reached the OHTTP relay when --proxy was unset"
+        );
+    }
+
+    /// `create_dns_tx --to_dns` on a wallet configured with `--proxy` must fail
+    /// closed without sending any query to the DNS resolver.
+    #[cfg(all(
+        feature = "dns_payment",
+        any(feature = "electrum", feature = "esplora")
+    ))]
+    #[test]
+    fn test_create_dns_tx_rejects_proxy_without_querying_dns() {
+        use std::net::UdpSocket;
+
+        let dns_socket = UdpSocket::bind("127.0.0.1:0").expect("bind stub DNS UDP socket");
+        dns_socket
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("set read timeout");
+        let dns_addr = dns_socket.local_addr().unwrap().to_string();
+
+        #[cfg(feature = "esplora")]
+        let (cli, _temp_dir) =
+            setup_wallet_for("esplora", "http://127.0.0.1:18443", Some("127.0.0.1:9050"));
+        #[cfg(all(not(feature = "esplora"), feature = "electrum"))]
+        let (cli, _temp_dir) =
+            setup_wallet_for("electrum", "tcp://127.0.0.1:18443", Some("127.0.0.1:9050"));
+
+        let mut cmd = cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_dns_tx",
+            "--to_dns",
+            "alice@example.com:10000",
+            "--dns_resolver",
+            &dns_addr,
+        ]);
+        cmd.timeout(Duration::from_secs(30));
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains("does not support a SOCKS5 proxy"));
+
+        let mut buf = [0u8; 64];
+        assert!(
+            dns_socket.recv_from(&mut buf).is_err(),
+            "a DNS query reached the resolver despite --proxy being configured"
+        );
+    }
+}
+
+#[cfg(feature = "dns_payment")]
+mod test_dns_proxy {
+    use crate::common::BdkCli;
+    use predicates::prelude::*;
+    use std::net::UdpSocket;
+    use std::time::Duration;
+    use tempfile::TempDir;
+
+    /// `resolve_dns_recipient --proxy` must fail closed before contacting the DNS resolver.
+    #[test]
+    fn test_resolve_dns_recipient_rejects_proxy_flag() {
+        let dns_socket = UdpSocket::bind("127.0.0.1:0").expect("bind stub DNS UDP socket");
+        dns_socket
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("set read timeout");
+        let dns_addr = dns_socket.local_addr().unwrap().to_string();
+
+        let temp_dir = TempDir::new().unwrap();
+        let cli = BdkCli::new("testnet", Some(temp_dir.path().to_path_buf()));
+
+        let mut cmd = cli.cmd(
+            "resolve_dns_recipient",
+            &[
+                "--resolver",
+                &dns_addr,
+                "--proxy",
+                "127.0.0.1:9050",
+                "alice@example.com",
+            ],
+        );
+        cmd.timeout(Duration::from_secs(30));
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains("does not support a SOCKS5 proxy"));
+
+        let mut buf = [0u8; 64];
+        assert!(
+            dns_socket.recv_from(&mut buf).is_err(),
+            "a DNS query reached the resolver despite --proxy"
+        );
+    }
+
+    /// `resolve_dns_recipient` must also fail closed when `PROXY_ADDRS_PORT` is set in the environment.
+    #[test]
+    fn test_resolve_dns_recipient_rejects_proxy_env_var() {
+        let dns_socket = UdpSocket::bind("127.0.0.1:0").expect("bind stub DNS UDP socket");
+        dns_socket
+            .set_read_timeout(Some(Duration::from_millis(300)))
+            .expect("set read timeout");
+        let dns_addr = dns_socket.local_addr().unwrap().to_string();
+
+        let temp_dir = TempDir::new().unwrap();
+        let cli = BdkCli::new("testnet", Some(temp_dir.path().to_path_buf()));
+
+        let mut cmd = cli.cmd(
+            "resolve_dns_recipient",
+            &["--resolver", &dns_addr, "alice@example.com"],
+        );
+        cmd.env("PROXY_ADDRS_PORT", "127.0.0.1:9050");
+        cmd.timeout(Duration::from_secs(30));
+        cmd.assert()
+            .failure()
+            .stderr(predicate::str::contains("does not support a SOCKS5 proxy"));
+
+        let mut buf = [0u8; 64];
+        assert!(
+            dns_socket.recv_from(&mut buf).is_err(),
+            "a DNS query reached the resolver despite PROXY_ADDRS_PORT"
+        );
     }
 }
