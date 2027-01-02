@@ -6,19 +6,28 @@ use crate::handlers::dns::dns_payment_instructions::{
 };
 use crate::handlers::{AppContext, AsyncAppCommand, Init, OfflineOperations};
 use crate::utils::{
-    check_standard_weight, checked_script_pubkey, max_signed_weight, parse_dns_recipient,
-    parse_fee_rate, parse_op_return_base64, parse_op_return_string, parse_outpoint,
-    parse_recipient,
+    check_standard_weight, checked_script_pubkey, configure_send_all, max_signed_weight,
+    parse_dns_recipient, parse_fee_rate, parse_op_return_base64, parse_op_return_string,
+    parse_outpoint, parse_recipient,
 };
 use bdk_wallet::KeychainKind;
 use bdk_wallet::bitcoin::address::NetworkUnchecked;
 use bdk_wallet::bitcoin::{
     Address, Amount, FeeRate, OutPoint, ScriptBuf, Sequence, script::PushBytesBuf,
 };
-use bitcoin_payment_instructions::PaymentMethod;
+use bitcoin_payment_instructions::{PaymentInstructions, PaymentMethod};
 use clap::Parser;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+fn check_send_all_instructions(instructions: &PaymentInstructions) -> Result<(), Error> {
+    if matches!(instructions, PaymentInstructions::FixedAmount(_)) {
+        return Err(Error::Generic(
+            "--send_all cannot be used with a fixed-amount DNS recipient".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 /// Resolves BIP-353 DNS payment instructions for a human-readable name.
 #[derive(Parser, Debug, Clone, PartialEq)]
@@ -122,6 +131,11 @@ impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
             let (resolver, instructions) = parse_dns_instructions(hrn, network, &self.dns_resolver)
                 .await
                 .map_err(|e| Error::Generic(format!("Parsing error occured {e:#?}")))?;
+
+            if self.send_all {
+                check_send_all_instructions(&instructions)?;
+            }
+
             let payment = process_instructions(amount, &instructions, resolver).await?;
             recipients.push((payment.0.into(), payment.1.to_sat()));
         }
@@ -136,7 +150,14 @@ impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
 
         if self.send_all {
             if recipients.len() == 1 {
-                tx_builder.drain_wallet().drain_to(recipients[0].0.clone());
+                let to = self.recipients.iter().map(|(_, amount)| *amount);
+                let to_dns = self.dns_recipients.iter().map(|(_, amount)| *amount);
+                configure_send_all(
+                    &mut tx_builder,
+                    recipients[0].0.clone(),
+                    to.chain(to_dns),
+                    self.utxos.is_some(),
+                )?;
             } else {
                 return Err(Error::Generic(
                     "Wallet can only be drained to a single output".to_string(),
@@ -185,5 +206,31 @@ impl AsyncAppCommand<AppContext<OfflineOperations<'_>>> for CreateDnsTxCommand {
         let psbt = tx_builder.finish()?;
         check_standard_weight(max_signed_weight(ctx.state.wallet, &psbt)?)?;
         Ok(json!({ "psbt": psbt.to_string(), "is_finalized": false }))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bdk_wallet::bitcoin::Network;
+
+    const URI: &str = "bitcoin:bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4";
+
+    async fn check(uri: &str) -> Result<(), Error> {
+        let (_, instructions) = parse_dns_instructions(uri, Network::Bitcoin, "127.0.0.1")
+            .await
+            .unwrap();
+        check_send_all_instructions(&instructions)
+    }
+
+    #[tokio::test]
+    async fn send_all_rejects_fixed_amount() {
+        let err = check(&format!("{URI}?amount=0.0001")).await.unwrap_err();
+        assert!(err.to_string().contains("fixed-amount"));
+    }
+
+    #[tokio::test]
+    async fn send_all_allows_configurable_amount() {
+        assert!(check(URI).await.is_ok());
     }
 }

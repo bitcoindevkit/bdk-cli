@@ -82,6 +82,25 @@ mod test_online {
         );
     }
 
+    fn fund_two_utxos(cli: &BdkCli, env: &TestEnv) -> String {
+        fund_and_sync_wallet(cli, env);
+        let txid = env
+            .send(&cli_new_address(cli), Amount::from_btc(0.2).unwrap())
+            .unwrap();
+        env.wait_until_electrum_sees_txid(txid, Duration::from_secs(10))
+            .unwrap();
+        env.mine_blocks(1, None).unwrap();
+        wait_for_electrum_tip(env, Duration::from_secs(10)).unwrap();
+        cli_full_scan(cli);
+
+        let unspent = run_wallet_json(cli, &["unspent"]);
+        assert_eq!(unspent["count"].as_u64(), Some(2));
+        unspent["items"][0]["outpoint"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    }
+
     /// Runs `wallet --wallet <WALLET_NAME> <args>`, asserts the process exited
     /// successfully, and parses stdout as JSON.
     fn run_wallet_json(cli: &BdkCli, args: &[&str]) -> Value {
@@ -272,6 +291,35 @@ mod test_online {
             0,
             "send_all should leave a zero confirmed balance"
         );
+    }
+
+    #[test]
+    fn test_create_tx_send_all_spends_only_selected_utxos() {
+        use bdk_wallet::bitcoin::Psbt;
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        let outpoint = fund_two_utxos(&cli, &env);
+
+        let json = run_wallet_json(
+            &cli,
+            &[
+                "create_tx",
+                "--send_all",
+                "--to",
+                &format!("{RECIPIENT}:0"),
+                "--utxos",
+                &outpoint,
+            ],
+        );
+        let psbt: Psbt = json["psbt"].as_str().unwrap().parse().unwrap();
+
+        let inputs: Vec<String> = psbt
+            .unsigned_tx
+            .input
+            .iter()
+            .map(|i| i.previous_output.to_string())
+            .collect();
+        assert_eq!(inputs, [outpoint]);
     }
 
     #[test]
@@ -880,6 +928,42 @@ mod test_online {
         }
 
         #[test]
+        fn test_create_sp_tx_send_all_spends_only_selected_utxos() {
+            let (cli, mut cmd_init, env) = setup_online_wallet();
+            cmd_init.assert().success();
+            let outpoint = fund_two_utxos(&cli, &env);
+
+            let output = cli
+                .cmd(
+                    "silent_payment_code",
+                    &["--scan_key", SCAN, "--spend_key", SPEND],
+                )
+                .output()
+                .unwrap();
+            let sp_code: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+            let json = run_wallet_json(
+                &cli,
+                &[
+                    "create_sp_tx",
+                    "--send_all",
+                    "--to-sp",
+                    &format!("{}:0", sp_code["message"].as_str().unwrap()),
+                    "--utxos",
+                    &outpoint,
+                ],
+            );
+            let tx: Transaction = deserialize_hex(json["raw_tx"].as_str().unwrap()).unwrap();
+
+            let inputs: Vec<String> = tx
+                .input
+                .iter()
+                .map(|i| i.previous_output.to_string())
+                .collect();
+            assert_eq!(inputs, [outpoint]);
+        }
+
+        #[test]
         fn test_create_sp_tx_propagates_derive_sp_error_for_wsh_single_key() {
             let env = TestEnv::new().unwrap();
             let url = env.electrsd.electrum_url.as_str();
@@ -1083,6 +1167,36 @@ mod test_online {
                 .any(|o| o.value.to_sat() == 20_000),
             "expected the 20_000 sat recipient output"
         );
+    }
+
+    #[cfg(feature = "dns_payment")]
+    #[test]
+    fn test_create_dns_tx_send_all_spends_only_selected_utxos() {
+        use bdk_wallet::bitcoin::Psbt;
+        let (cli, mut cmd_init, env) = setup_online_wallet();
+        cmd_init.assert().success();
+        let outpoint = fund_two_utxos(&cli, &env);
+
+        let json = run_wallet_json(
+            &cli,
+            &[
+                "create_dns_tx",
+                "--send_all",
+                "--to",
+                &format!("{RECIPIENT}:0"),
+                "--utxos",
+                &outpoint,
+            ],
+        );
+        let psbt: Psbt = json["psbt"].as_str().unwrap().parse().unwrap();
+
+        let inputs: Vec<String> = psbt
+            .unsigned_tx
+            .input
+            .iter()
+            .map(|i| i.previous_output.to_string())
+            .collect();
+        assert_eq!(inputs, [outpoint]);
     }
 
     // With neither `--to` nor `--to_dns`, the command errors.

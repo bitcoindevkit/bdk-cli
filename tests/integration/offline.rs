@@ -577,6 +577,82 @@ mod test_offline {
     }
 
     #[test]
+    fn test_create_tx_send_all_rejects_nonzero_amount() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_tx",
+            "--send_all",
+            "--to",
+            RECIPIENT,
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--send_all requires a recipient amount of 0",
+        ));
+    }
+
+    #[cfg(feature = "silent-payments")]
+    #[test]
+    fn test_create_sp_tx_send_all_rejects_nonzero_amount() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        let output = cli
+            .cmd(
+                "silent_payment_code",
+                &[
+                    "--scan_key",
+                    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798",
+                    "--spend_key",
+                    "02c6047f9441ed7d6d3045406e95c07cd85c778e4b8cef3ca7abac09b95c709ee5",
+                ],
+            )
+            .output()
+            .unwrap();
+        let sp_code: Value = serde_json::from_slice(&output.stdout).unwrap();
+
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_sp_tx",
+            "--send_all",
+            "--to-sp",
+            &format!("{}:1000", sp_code["message"].as_str().unwrap()),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--send_all requires a recipient amount of 0",
+        ));
+    }
+
+    #[cfg(feature = "dns_payment")]
+    #[test]
+    fn test_create_dns_tx_send_all_rejects_nonzero_amount() {
+        let (cli, mut cmd_init) = setup_wallet_config();
+        cmd_init.assert().success();
+
+        cli.wallet_cmd(&[
+            "--wallet",
+            WALLET_NAME,
+            "create_dns_tx",
+            "--send_all",
+            "--to",
+            RECIPIENT,
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "--send_all requires a recipient amount of 0",
+        ));
+    }
+
+    #[test]
     fn test_create_tx_send_all_rejects_multiple_recipients() {
         let (cli, mut cmd_init) = setup_wallet_config();
         cmd_init.assert().success();
